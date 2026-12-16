@@ -656,7 +656,8 @@ def write_metadata(
         except IntegrityError as exc:
             raise MetadataError("AUDIO_INTEGRITY_FAILED", str(exc)) from exc
 
-        with open(temporary_path, "rb") as candidate_file:
+        # Windows needs write access on the handle used to flush the file.
+        with open(temporary_path, "r+b") as candidate_file:
             os.fsync(candidate_file.fileno())
         current_stat = os.stat(real_path)
         original_identity = (source_stat.st_dev, source_stat.st_ino, source_stat.st_size, source_stat.st_mtime_ns)

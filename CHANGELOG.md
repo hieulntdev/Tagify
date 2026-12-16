@@ -11,3 +11,7 @@
 
 - Renamed the desktop app and its packages to Tagify while preserving access to existing profiles and column widths.
 - Documented the native build matrix, package verification, and files to include in the source repository.
+
+### Fixed
+
+- Fixed saving metadata to the Output Folder on Windows.

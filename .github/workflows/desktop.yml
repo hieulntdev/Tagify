@@ -66,6 +66,7 @@ jobs:
         run: npm run test:packaged
       - name: Test Windows backend
         if: runner.os == 'Windows'
+        timeout-minutes: 3
         env:
           MUSIC_METADATA_BUNDLE_DIR: ${{ github.workspace }}/src-tauri/target/release
         run: npm run test:packaged
