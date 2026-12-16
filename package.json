@@ -1,0 +1,24 @@
+{
+  "name": "tagify",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Local-first music metadata editor",
+  "scripts": {
+    "start": "tauri dev --no-dev-server",
+    "build": "tauri build",
+    "tauri": "tauri",
+    "prepare:desktop": "node scripts/prepare-desktop.js",
+    "test": "node --test \"tests/unit/*.test.js\" \"tests/integration/*.test.js\" \"tests/renderer/*.test.js\"",
+    "test:python": "node scripts/test-python.js",
+    "test:packaged": "node --test tests/integration/packaged-backend.cjs",
+    "test:layout": "node tests/renderer/run-layout-smoke.cjs"
+  },
+  "devDependencies": {
+    "@tauri-apps/api": "2.13.0",
+    "@tauri-apps/cli": "2.13.1",
+    "esbuild": "0.28.2"
+  },
+  "engines": {
+    "node": ">=26.13.1 <27"
+  }
+}

@@ -1,0 +1,247 @@
+<!doctype html>
+<html lang="en" data-theme="light">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Tagify</title>
+  <link rel="stylesheet" href="styles/tokens.css">
+  <link rel="stylesheet" href="styles/layout.css">
+  <link rel="stylesheet" href="styles/components.css">
+</head>
+<body>
+  <main class="app-shell" id="appShell">
+    <header class="app-header">
+      <div class="brand"><img class="brand-mark" src="assets/logo.png" width="33" height="33" alt=""><strong>Tagify</strong></div>
+      <div class="header-tools">
+        <label class="search-shell" aria-label="Search library"><span data-icon="search" aria-hidden="true"></span><input id="globalSearch" type="search" placeholder="Search library…" aria-label="Search library"></label>
+        <button class="icon-button" id="themeButton" aria-label="Switch to dark mode" title="Switch to dark mode"><span class="theme-icon moon-icon" data-icon="moon" aria-hidden="true"></span><span class="theme-icon sun-icon" data-icon="sun" aria-hidden="true"></span></button>
+        <button class="icon-button" id="settingsButton" aria-label="Open settings" title="Settings"><span data-icon="settings" aria-hidden="true"></span></button>
+      </div>
+    </header>
+
+    <div class="app-body">
+      <nav class="sidebar" aria-label="Workspace navigation">
+        <h2 id="workspaceNavLabel">Workspace</h2>
+        <div class="filter-chips" id="filterChips" role="group" aria-labelledby="workspaceNavLabel">
+          <button class="sidebar-action chip selected" data-filter="all" title="All Tracks" aria-pressed="true"><span data-icon="library" aria-hidden="true"></span><span class="nav-text">All Tracks</span><span class="nav-count" id="allCount">(0)</span></button>
+          <button class="sidebar-action chip" data-filter="dirty" title="Modified" aria-pressed="false"><span data-icon="edit" aria-hidden="true"></span><span class="nav-text">Modified</span><span class="nav-count" id="dirtyCount">(0)</span></button>
+          <button class="sidebar-action chip" data-filter="conflict" title="Conflicts" aria-pressed="false"><span data-icon="conflict" aria-hidden="true"></span><span class="nav-text">Conflicts</span><span class="nav-count" id="conflictCount">(0)</span></button>
+          <button class="sidebar-action chip" data-filter="error" title="Errors" aria-pressed="false"><span data-icon="issue" aria-hidden="true"></span><span class="nav-text">Errors</span><span class="nav-count" id="errorCount">(0)</span></button>
+          <button class="sidebar-action chip" data-filter="done" title="Completed" aria-pressed="false"><span data-icon="check" aria-hidden="true"></span><span class="nav-text">Completed</span><span class="nav-count" id="doneCount">(0)</span></button>
+        </div>
+        <h2 id="toolsNavLabel">Tools</h2>
+        <div class="sidebar-tools" role="group" aria-labelledby="toolsNavLabel">
+          <button type="button" class="sidebar-action" id="navBatch" title="Batch Edit" aria-label="Batch Edit"><span data-icon="batch" aria-hidden="true"></span><span class="nav-text">Batch Edit</span></button>
+          <button type="button" class="sidebar-action" id="navMatch" title="Auto Match" aria-label="Auto Match"><span data-icon="match" aria-hidden="true"></span><span class="nav-text">Auto Match</span></button>
+          <button type="button" class="sidebar-action" id="navRename" title="Rename Files" aria-label="Rename Files"><span data-icon="rename" aria-hidden="true"></span><span class="nav-text">Rename Files</span></button>
+          <button type="button" class="sidebar-action" id="navArtwork" title="Artwork" aria-label="Artwork"><span data-icon="artwork" aria-hidden="true"></span><span class="nav-text">Artwork</span></button>
+        </div>
+      </nav>
+
+      <div class="workspace-content">
+        <div class="workspace-heading">
+          <h1 id="workspaceHeading">Music Library</h1>
+      <div class="toolbar" aria-label="Primary actions">
+        <button class="button secondary" id="importFilesButton"><span data-icon="file" aria-hidden="true"></span>Import Files</button>
+        <button class="button secondary" id="importFolderButton"><span data-icon="importFolder" aria-hidden="true"></span>Import Folder</button>
+        <span class="toolbar-divider" aria-hidden="true"></span>
+        <button class="button secondary" id="batchButton" disabled><span data-icon="batch" aria-hidden="true"></span>Batch Edit</button>
+        <button class="button secondary" id="matchButton" disabled><span data-icon="match" aria-hidden="true"></span><span id="matchButtonLabel">Auto Match (0)</span></button>
+        <button class="button secondary" id="artworkButton" disabled><span data-icon="artwork" aria-hidden="true"></span>Artwork</button>
+        <span class="toolbar-divider" aria-hidden="true"></span>
+        <button class="button ghost" id="clearButton"><span data-icon="trash" aria-hidden="true"></span>Clear</button>
+        <button class="button primary" id="saveButton" disabled><span data-icon="save" aria-hidden="true"></span>Preview &amp; Save</button>
+      </div>
+        </div>
+        <section class="output-folder-bar" aria-labelledby="outputFolderLabel">
+          <span class="folder-mark"><span data-icon="folder" aria-hidden="true"></span></span>
+          <div class="output-folder-copy">
+            <span class="output-folder-label" id="outputFolderLabel">Output Folder</span>
+            <span class="folder-path muted" id="outputFolderPath">Choose where edited copies will be saved…</span>
+          </div>
+          <span class="output-folder-error" id="outputFolderError" hidden>Choose an Output Folder before saving.</span>
+          <button class="button secondary" id="outputFolderButton" type="button" aria-describedby="outputFolderError"><span data-icon="folder" aria-hidden="true"></span>Browse…</button>
+        </section>
+
+        <section class="workspace" id="workspace">
+          <section class="library-panel panel" aria-labelledby="tracksHeading">
+            <header class="library-header">
+              <div>
+                <h2 id="tracksHeading">Tracks <span id="trackCount"></span></h2>
+                <p class="muted" id="librarySelection">0 selected</p>
+              </div>
+              <label class="compact-search"><span data-icon="search" aria-hidden="true"></span><input id="listFilter" type="search" placeholder="Filter tracks…" aria-label="Filter tracks in current list"></label>
+            </header>
+            <div class="virtual-table" id="tableViewport" role="table" aria-label="Imported music files" tabindex="0">
+              <div class="table-header" role="row">
+                <div class="cell select-cell" role="columnheader"><input id="selectAll" type="checkbox" aria-label="Select all visible tracks"></div>
+                <div class="cell id-cell" role="columnheader">ID</div>
+                <button class="cell filename-cell sort-header resizable-header" data-sort="filename" role="columnheader" aria-sort="none">Filename<span class="sort-indicator" aria-hidden="true"></span><span class="column-resizer" data-column="filename" aria-hidden="true"></span></button>
+                <button class="cell title-cell sort-header resizable-header" data-sort="title" role="columnheader" aria-sort="none">Title<span class="sort-indicator" aria-hidden="true"></span><span class="column-resizer" data-column="title" aria-hidden="true"></span></button>
+                <button class="cell artist-cell sort-header resizable-header" data-sort="artist" role="columnheader" aria-sort="none">Artist<span class="sort-indicator" aria-hidden="true"></span><span class="column-resizer" data-column="artist" aria-hidden="true"></span></button>
+                <button class="cell album-cell sort-header resizable-header" data-sort="album" role="columnheader" aria-sort="none">Album<span class="sort-indicator" aria-hidden="true"></span><span class="column-resizer" data-column="album" aria-hidden="true"></span></button>
+                <button class="cell year-cell sort-header resizable-header" data-sort="date" role="columnheader" aria-sort="none">Year<span class="sort-indicator" aria-hidden="true"></span><span class="column-resizer" data-column="year" aria-hidden="true"></span></button>
+                <button class="cell genre-cell sort-header resizable-header" data-sort="genre" role="columnheader" aria-sort="none">Genre<span class="sort-indicator" aria-hidden="true"></span><span class="column-resizer" data-column="genre" aria-hidden="true"></span></button>
+                <button class="cell track-cell sort-header resizable-header" data-sort="trackNumber" role="columnheader" aria-sort="none">Track<span class="sort-indicator" aria-hidden="true"></span><span class="column-resizer" data-column="track" aria-hidden="true"></span></button>
+                <button class="cell duration-cell sort-header resizable-header" data-sort="durationSeconds" role="columnheader" aria-sort="none">Duration<span class="sort-indicator" aria-hidden="true"></span><span class="column-resizer" data-column="duration" aria-hidden="true"></span></button>
+                <button class="cell completed-cell sort-header resizable-header" data-sort="completed" role="columnheader" aria-sort="none">Completed<span class="sort-indicator" aria-hidden="true"></span><span class="column-resizer" data-column="completed" aria-hidden="true"></span></button>
+              </div>
+              <div class="table-body" id="tableBody" role="rowgroup"></div>
+            </div>
+            <nav class="pagination" id="pagination" aria-label="Music library pages">
+              <span class="pagination-summary" id="paginationSummary">Showing 0–0 of 0</span>
+              <div class="pagination-navigation">
+                <button class="pagination-button" id="firstPage" type="button" aria-label="First page"><span data-icon="first" aria-hidden="true"></span></button>
+                <button class="pagination-button" id="previousPage" type="button" aria-label="Previous page"><span data-icon="left" aria-hidden="true"></span></button>
+                <span class="pagination-page" id="paginationPage">Page 1 of 1</span>
+                <button class="pagination-button" id="nextPage" type="button" aria-label="Next page"><span data-icon="right" aria-hidden="true"></span></button>
+                <button class="pagination-button" id="lastPage" type="button" aria-label="Last page"><span data-icon="last" aria-hidden="true"></span></button>
+              </div>
+              <label class="pagination-size" for="pageSize">Page Size:
+                <select id="pageSize"><option value="50">50</option><option value="100">100</option><option value="200">200</option></select>
+              </label>
+            </nav>
+          </section>
+
+          <aside class="editor-panel panel" id="editorPanel" aria-label="Metadata editor">
+            <div class="inspector-header">
+              <h2 id="inspectorHeading">Metadata Inspector</h2>
+              <div class="inspector-track" id="inspectorTrack" hidden>
+                <div class="artwork-preview" id="artworkPreview"></div>
+                <div class="inspector-track-info">
+                  <h2 id="inspectorTitle"></h2>
+                  <p class="muted" id="inspectorArtistAlbum"></p>
+                  <span class="track-status" id="inspectorStatus"></span>
+                </div>
+              </div>
+            </div>
+            <nav class="tabs" id="editorTabs" aria-label="Metadata sections">
+              <button class="tab selected" data-tab="basic" aria-pressed="true"><span data-icon="info" aria-hidden="true"></span>Basic</button><button class="tab" data-tab="album" aria-pressed="false"><span data-icon="album" aria-hidden="true"></span>Album</button><button class="tab" data-tab="extended" aria-pressed="false"><span data-icon="edit" aria-hidden="true"></span>Extended</button><button class="tab" data-tab="artwork" aria-pressed="false"><span data-icon="artwork" aria-hidden="true"></span>Artwork</button><button class="tab" data-tab="lyrics" aria-pressed="false"><span data-icon="lyrics" aria-hidden="true"></span>Lyrics</button><button class="tab" data-tab="technical" aria-pressed="false"><span data-icon="job" aria-hidden="true"></span>Technical</button>
+            </nav>
+            <div class="editor-scroll" id="editorScroll" role="region" aria-label="Metadata fields" tabindex="0">
+              <div class="editor-empty" id="editorEmpty">
+                <span class="empty-icon"><span data-icon="album" aria-hidden="true"></span></span>
+                <h2>No track selected</h2>
+                <p>Select a track to inspect and edit its metadata.</p>
+              </div>
+              <form id="metadataForm" hidden>
+                <section class="tab-page selected" data-page="basic">
+                  <div class="basic-fields">
+                    <label>Title<input name="title" autocomplete="off"></label>
+                    <label>Artist<input name="artist" autocomplete="off" aria-describedby="artistHelp"><small id="artistHelp">Use semicolons between multiple artists.</small></label>
+                    <label>Album<input name="album" autocomplete="off"></label>
+                    <label>Album Artist<input name="albumArtist" autocomplete="off"></label>
+                  </div>
+                  <div class="form-grid two-column"><label>Genre<input name="genre" autocomplete="off" placeholder="Semicolon-separated"></label><label>Date<input name="date" autocomplete="off" placeholder="YYYY or full date"></label></div>
+                  <div class="form-grid number-grid"><label>Track Number<input name="trackNumber" inputmode="numeric"></label><label>Track Total<input name="trackTotal" inputmode="numeric"></label><label>Disc Number<input name="discNumber" inputmode="numeric"></label><label>Disc Total<input name="discTotal" inputmode="numeric"></label></div>
+                  <label>Comment<textarea name="comment" rows="2"></textarea></label>
+                </section>
+                <section class="tab-page" data-page="album">
+                  <label>Album<input name="album_copy" data-mirror="album"></label><label>Album Artist<input name="albumArtist_copy" data-mirror="albumArtist"></label><label>Release Date<input name="date_copy" data-mirror="date"></label><div class="form-grid two-column"><label>Disc Number<input name="discNumber_copy" data-mirror="discNumber"></label><label>Total Discs<input name="discTotal_copy" data-mirror="discTotal"></label></div>
+                </section>
+                <section class="tab-page" data-page="extended">
+                  <label>Composer<input name="composer" placeholder="Semicolon-separated"></label><label>MusicBrainz Recording ID<input name="musicBrainzRecordingId"></label><label>MusicBrainz Release ID<input name="musicBrainzReleaseId"></label>
+                </section>
+                <section class="tab-page" data-page="artwork"><div class="large-artwork" id="largeArtwork"></div><p class="supporting-note" id="artworkDetails">No embedded artwork.</p><div class="action-row"><button type="button" class="button secondary" id="replaceArtwork"><span data-icon="artwork" aria-hidden="true"></span>Replace artwork…</button><button type="button" class="button destructive" id="removeArtwork"><span data-icon="trash" aria-hidden="true"></span>Remove artwork</button></div></section>
+                <section class="tab-page lyrics-page" data-page="lyrics">
+                  <section class="lyrics-information" aria-labelledby="lyricsInformationHeading">
+                    <div class="subsection-header"><h2 id="lyricsInformationHeading">Lyrics Information</h2><span class="lyrics-status" id="lyricsStatus">Not searched</span></div>
+                    <dl class="lyrics-facts"><dt>Source</dt><dd id="lyricsSource">—</dd><dt>Confidence</dt><dd id="lyricsConfidence">—</dd><dt>Type</dt><dd id="lyricsType">None</dd></dl>
+                    <p class="supporting-note" id="lyricsReason"></p>
+                  </section>
+                  <div class="action-row lyrics-actions">
+                    <button type="button" class="button secondary" id="searchLyrics"><span data-icon="search" aria-hidden="true"></span><span class="button-label">Search Lyrics</span></button>
+                    <button type="button" class="button ghost" id="reviewLyrics" disabled><span data-icon="lyrics" aria-hidden="true"></span><span class="button-label">Review Match</span></button>
+                    <button type="button" class="button ghost" id="keepExistingLyrics" hidden><span data-icon="check" aria-hidden="true"></span>Keep Existing</button>
+                    <button type="button" class="button destructive" id="clearLyrics"><span data-icon="trash" aria-hidden="true"></span>Clear Lyrics</button>
+                  </div>
+                  <div class="lyrics-content">
+                    <div class="lyrics-kind-tabs" role="tablist" aria-label="Lyrics content type">
+                      <button type="button" class="lyrics-kind selected" id="plainLyricsTab" data-lyrics-kind="plain" role="tab" aria-selected="true" aria-controls="plainLyricsPanel">Plain</button>
+                      <button type="button" class="lyrics-kind" id="syncedLyricsTab" data-lyrics-kind="synced" role="tab" aria-selected="false" aria-controls="syncedLyricsPanel" tabindex="-1">Synced</button>
+                    </div>
+                    <div class="lyrics-editor selected" id="plainLyricsPanel" data-lyrics-editor="plain" role="tabpanel" aria-labelledby="plainLyricsTab"><label>Plain lyrics<textarea name="lyrics" id="plainLyrics" rows="12" spellcheck="true" placeholder="No plain lyrics. Search LRCLIB or enter lyrics here."></textarea></label></div>
+                    <div class="lyrics-editor" id="syncedLyricsPanel" data-lyrics-editor="synced" role="tabpanel" aria-labelledby="syncedLyricsTab"><label>Synced lyrics (LRC)<textarea name="syncedLyrics" id="syncedLyrics" rows="12" spellcheck="false" aria-describedby="lrcValidation" placeholder="No synced lyrics. LRC timestamps look like [00:12.34]."></textarea><small id="lrcValidation">Timestamps are validated without changing the original text.</small></label></div>
+                  </div>
+                </section>
+                <section class="tab-page" data-page="technical"><dl class="technical-list" id="technicalList"></dl><div class="action-row"><button class="button secondary" type="button" id="copyTechnicalFromTab"><span data-icon="copy" aria-hidden="true"></span>Copy</button><button type="button" class="button ghost" id="revealButton"><span data-icon="folder" aria-hidden="true"></span>Show in folder</button></div></section>
+              </form>
+              <section class="technical-summary" id="technicalSummary" hidden><div class="subsection-header"><h2>Audio Summary</h2><button class="button micro" id="copyTechnical"><span data-icon="copy" aria-hidden="true"></span>Copy</button></div><p id="technicalLine"></p><p id="fileLine"></p></section>
+            </div>
+          </aside>
+        </section>
+
+        <section class="activity-panel panel" id="activityPanel">
+          <div class="activity-tabs"><div role="group" aria-label="Activity views"><button class="activity-tab selected" data-activity="jobs" aria-pressed="true"><span data-icon="job" aria-hidden="true"></span>Jobs <span id="jobBadge">(0)</span></button><button class="activity-tab" data-activity="logs" aria-pressed="false"><span data-icon="log" aria-hidden="true"></span>Logs</button><button class="activity-tab" data-activity="issues" aria-pressed="false"><span data-icon="issue" aria-hidden="true"></span>Issues <span id="issueBadge">(0)</span></button></div><button class="icon-button collapse-button" id="collapseActivity" aria-label="Collapse activity panel" aria-controls="activityContent" aria-expanded="true" title="Collapse activity panel"><span data-icon="up" aria-hidden="true"></span></button></div>
+          <div class="activity-content" id="activityContent">
+            <section class="activity-page selected" data-activity-page="jobs">
+              <div class="job-status"><div class="job-main"><div class="status-row"><strong id="jobTitle">Ready</strong><span id="jobProgressText">0 / 0 tracks</span></div><progress id="jobProgress" max="100" value="0" aria-label="Current job progress"></progress><div class="status-row muted"><span id="jobCurrent">No active operation.</span><span id="jobTiming"></span></div></div><button class="button destructive" id="cancelJob" disabled><span data-icon="close" aria-hidden="true"></span>Cancel Pending</button><div class="result-counters"><div><span class="status-dot saved"></span><small id="savedLabel">Saved</small><strong id="savedCount">0</strong></div><div><span class="status-dot skipped"></span><small id="skippedLabel">Skipped</small><strong id="skippedCount">0</strong></div><div><span class="status-dot failed"></span><small>Failed</small><strong id="failedCount">0</strong></div><div><span class="status-dot conflict"></span><small id="conflictLabel">Conflict</small><strong id="jobConflictCount">0</strong></div></div></div>
+            </section>
+            <section class="activity-page" data-activity-page="logs"><div class="log-toolbar"><span>Activity Log</span><button class="button micro" id="clearLogs"><span data-icon="trash" aria-hidden="true"></span>Clear Logs</button></div><div class="log-viewport" id="logViewport" role="log" aria-live="polite"><p class="muted">No activity yet.</p></div></section>
+            <section class="activity-page" data-activity-page="issues"><div class="issue-list" id="issueList"><p class="muted">No issues.</p></div></section>
+          </div>
+        </section>
+      </div>
+    </div>
+
+    <footer class="status-bar">
+      <span id="workspaceStatus" role="status"><span>Starting metadata worker…</span></span>
+      <span id="appVersion">v1.0.0</span>
+    </footer>
+  </main>
+
+  <div class="toast-region" id="toastRegion" aria-live="polite"></div>
+
+  <dialog id="clearSessionDialog" class="modal" aria-labelledby="clearSessionTitle" aria-describedby="clearSessionMessage">
+    <form method="dialog">
+      <header><h2 id="clearSessionTitle">Clear the current session?</h2></header>
+      <div class="modal-body"><p id="clearSessionMessage">This clears the library view and discards unsaved metadata and artwork drafts.</p></div>
+      <div class="modal-actions">
+        <button class="button secondary" value="cancel" autofocus>Keep editing</button>
+        <button class="button destructive" value="clear">Discard drafts and clear</button>
+      </div>
+    </form>
+  </dialog>
+
+  <dialog id="clearLyricsDialog" class="modal" aria-labelledby="clearLyricsTitle" aria-describedby="clearLyricsMessage">
+    <form method="dialog">
+      <header><h2 id="clearLyricsTitle">Clear Lyrics</h2></header>
+      <p class="modal-body" id="clearLyricsMessage">Clear both Plain and Synced lyrics from the pending output copy?</p>
+      <div class="modal-actions">
+        <button class="button secondary" value="cancel" autofocus>Cancel</button>
+        <button class="button destructive" value="clear"><span data-icon="trash" aria-hidden="true"></span>Clear Lyrics</button>
+      </div>
+    </form>
+  </dialog>
+
+
+  <dialog id="batchPanel" class="modal batch-modal" aria-labelledby="batchTitle">
+    <form method="dialog">
+      <header>
+        <div><h2 id="batchTitle">Batch Edit</h2><p class="muted" id="batchSelection">0 tracks selected</p></div>
+        <button class="icon-button" value="cancel" aria-label="Close Batch Edit"><span data-icon="close" aria-hidden="true"></span></button>
+      </header>
+      <div class="modal-body batch-content">
+              <div class="batch-field"><label for="batchArtistMode">Artist</label><select id="batchArtistMode"><option>KEEP</option><option>REPLACE</option><option>CLEAR</option></select><input id="batchArtistValue" disabled></div>
+              <div class="batch-field"><label for="batchAlbumMode">Album</label><select id="batchAlbumMode"><option>KEEP</option><option>REPLACE</option><option>CLEAR</option></select><input id="batchAlbumValue" disabled></div>
+              <div class="batch-field"><label for="batchGenreMode">Genre</label><select id="batchGenreMode"><option>KEEP</option><option>REPLACE</option><option>CLEAR</option></select><input id="batchGenreValue" disabled></div>
+              <div class="batch-field"><label for="batchDateMode">Date</label><select id="batchDateMode"><option>KEEP</option><option>REPLACE</option><option>CLEAR</option></select><input id="batchDateValue" disabled></div>
+              <div class="batch-artwork-row"><span>Artwork</span><button class="button micro" id="batchArtworkReplace" type="button"><span data-icon="artwork" aria-hidden="true"></span>Replace…</button><button class="button micro" id="batchArtworkRemove" type="button"><span data-icon="trash" aria-hidden="true"></span>Remove</button><span class="muted" id="batchArtworkStatus">KEEP (no change)</span></div>
+              <details class="advanced-batch"><summary>Cleanup, Find &amp; Replace and Numbering<span data-icon="down" aria-hidden="true"></span></summary><label class="checkbox-row"><input id="cleanupStrings" type="checkbox">Trim and collapse whitespace</label><div class="form-grid two-column"><label>Find<input id="findText"></label><label>Replace<input id="replaceText"></label></div><div class="inline-row"><label class="checkbox-row"><input id="sequentialTracks" type="checkbox">Sequential tracks</label><label>Start<input id="startTrack" class="compact-number" type="number" min="1" value="1"></label></div></details>
+      </div>
+      <div class="modal-actions">
+        <button class="button ghost" id="renameButton" type="button"><span data-icon="rename" aria-hidden="true"></span>Rename Files…</button>
+        <button class="button primary" id="previewBatch" type="button"><span data-icon="save" aria-hidden="true"></span>Preview Batch</button>
+      </div>
+    </form>
+  </dialog>
+
+  <dialog id="previewDialog" class="modal preview-modal" aria-labelledby="previewTitle"><form method="dialog"><header><div><h2 id="previewTitle">Preview &amp; Save</h2><p class="muted" id="previewSummary"></p><p class="dialog-output muted" id="previewOutput"></p><p class="preview-progress" id="previewProgress" role="status" aria-live="polite"></p></div><button class="icon-button" value="cancel" aria-label="Close preview"><span data-icon="close" aria-hidden="true"></span></button></header><div class="preview-list" id="changeList"></div><div class="modal-actions"><button class="button destructive" value="cancel">Close</button><button class="button primary" id="confirmSave" value="default" type="button"><span data-icon="save" aria-hidden="true"></span>Confirm Save</button></div></form></dialog>
+  <dialog id="matchDialog" class="modal match-modal" aria-labelledby="matchDialogTitle"><form method="dialog"><header><div><h2 id="matchDialogTitle">Metadata Match Review</h2><p class="muted" id="matchDialogDescription">Review suggestions by track. Applying a match only updates the draft.</p></div><button class="icon-button" value="cancel" aria-label="Close match review"><span data-icon="close" aria-hidden="true"></span></button></header><div class="match-progress" role="status" aria-live="polite"><span id="matchProgressText">Processed 0 / 0</span><span id="matchReviewedText">Reviewed 0 / 0</span></div><div class="provider-status" id="providerStatus"></div><div class="match-toolbar" id="matchToolbar"><button class="button secondary" id="searchMatches" type="button"><span data-icon="retry" aria-hidden="true"></span>Search / Retry Batch</button><button class="button ghost" id="fingerprintMatch" type="button"><span data-icon="finger" aria-hidden="true"></span><span class="button-label">Use Fingerprint for Current Track</span></button></div><div class="match-review-grid"><aside class="match-track-panel" aria-label="Tracks in match review"><div class="match-track-list" id="matchTrackList"></div></aside><section class="match-result-panel" aria-label="Match candidates"><div class="candidate-table" id="candidateTable" role="table" aria-label="Match candidates"><div class="candidate-header" role="row"><span class="candidate-select-header" role="columnheader" aria-label="Select candidate"></span><span role="columnheader">Title</span><span role="columnheader">Artist</span><span role="columnheader">Album</span><span class="lyrics-only" role="columnheader">Duration</span><span class="lyrics-only" role="columnheader">Lyrics Type</span><button type="button" class="match-sort" data-match-sort="matchScore" role="columnheader" aria-sort="descending">Score <span class="sort-indicator" aria-hidden="true"><span data-icon="down" aria-hidden="true"></span></span></button><button type="button" class="match-sort" data-match-sort="source" role="columnheader" aria-sort="none">Source <span class="sort-indicator" aria-hidden="true"></span></button></div><div class="candidate-list" id="candidateList" role="rowgroup"><p class="empty-state">Start Auto Match to review metadata candidates.</p></div></div><div class="match-comparison" id="matchComparison"><p class="empty-state">Select a candidate to compare current and proposed metadata.</p></div></section></div><div class="modal-actions"><button class="button destructive" value="cancel">Close</button><button class="button secondary" id="applyMatch" type="button" disabled><span data-icon="check" aria-hidden="true"></span><span class="button-label">Apply Current to Draft</span></button><button class="button primary" id="applyReviewedMatches" type="button" disabled><span data-icon="check" aria-hidden="true"></span><span class="button-label">Apply Reviewed to Draft</span></button></div></form></dialog>
+  <dialog id="renameDialog" class="modal rename-modal" aria-labelledby="renameTitle"><form method="dialog"><header><div><h2 id="renameTitle">Output Name Preview</h2><p class="muted">Create renamed copies in the Output Folder.</p></div><button class="icon-button" value="cancel" aria-label="Close rename"><span data-icon="close" aria-hidden="true"></span></button></header><div class="modal-body rename-content"><label>Filename Template<input id="renameTemplate" value="{trackNumber:02} - {artist} - {title}"></label><p class="supporting-note">Supported tokens include title, artist, album, date, trackNumber, discNumber and genre.</p><button class="button secondary" id="generateRename" type="button"><span data-icon="rename" aria-hidden="true"></span>Generate Preview</button><div class="rename-table"><div class="rename-columns"><strong>Original Filename</strong><strong>Proposed Filename</strong></div><div class="rename-list" id="renameList"><p class="rename-empty muted">Generate a preview to see the proposed filenames.</p></div></div></div><div class="modal-actions"><button class="button destructive" value="cancel">Cancel</button><button class="button primary" id="applyRename" type="button" disabled><span data-icon="check" aria-hidden="true"></span>Create Renamed Copies</button></div></form></dialog>
+  <dialog id="settingsDialog" class="modal settings-modal" aria-labelledby="settingsTitle"><form method="dialog"><header><div><h2 id="settingsTitle">Settings</h2><p class="muted">Local preferences and optional provider credentials.</p></div><button class="icon-button" value="cancel" aria-label="Close settings"><span data-icon="close" aria-hidden="true"></span></button></header><div class="modal-body settings-scroll"><section class="settings-group"><h3>Library</h3><label class="checkbox-row"><input id="recursiveSetting" type="checkbox">Scan imported folders recursively</label></section><section class="settings-group"><h3>Lyrics</h3><label class="checkbox-row"><input id="enableLyricsLookup" type="checkbox">Enable Lyrics Lookup after metadata review</label><label class="checkbox-row"><input id="preferSyncedLyrics" type="checkbox">Prefer Synced Lyrics for display</label><label class="checkbox-row"><input id="preserveExistingLyrics" type="checkbox">Preserve Existing Lyrics</label><label class="checkbox-row"><input id="exportLrcSidecar" type="checkbox">Export UTF-8 LRC Sidecar</label><label class="checkbox-row"><input id="requireLyricsReview" type="checkbox">Require Review for Ambiguous Matches</label></section><section class="settings-group"><h3>Providers &amp; Fingerprinting</h3><label>AcoustID API key<input id="acoustIdKey" type="password" autocomplete="off" placeholder="Unchanged when left blank"></label><label>Discogs personal access token<input id="discogsToken" type="password" autocomplete="off" placeholder="Unchanged when left blank"></label><p class="supporting-note">Credentials are optional, stored only in local app settings, and never included in logs.</p><label>fpcalc executable path<input id="fpcalcPath" type="text" autocomplete="off" placeholder="Auto-detect from PATH and common locations"></label><p class="supporting-note">Optional. On macOS, install Chromaprint with <code>brew install chromaprint</code>, or enter the full fpcalc path here.</p></section></div><div class="modal-actions"><button class="button destructive" value="cancel">Cancel</button><button class="button primary" id="saveSettings" type="button"><span data-icon="save" aria-hidden="true"></span>Save Settings</button></div></form></dialog>
+
+  <script type="module" src="tauri-bridge.js"></script>
+  <script type="module" src="components/app.js"></script>
+</body>
+</html>

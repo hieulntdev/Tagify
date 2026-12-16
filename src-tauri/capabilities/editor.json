@@ -1,0 +1,12 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "editor",
+  "description": "Local metadata editor window",
+  "windows": ["main"],
+  "permissions": [
+    "allow-music-request",
+    "allow-music-events",
+    "allow-initial-column-widths",
+    "clipboard-manager:allow-write-text"
+  ]
+}

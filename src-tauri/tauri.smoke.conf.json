@@ -1,0 +1,22 @@
+{
+  "app": {
+    "security": {
+      "capabilities": [
+        {
+          "identifier": "editor-smoke",
+          "description": "Local editor for the native debug layout test",
+          "windows": [
+            "main"
+          ],
+          "permissions": [
+            "allow-music-request",
+            "allow-music-events",
+            "allow-initial-column-widths",
+            "clipboard-manager:allow-write-text",
+            "allow-layout-smoke-result"
+          ]
+        }
+      ]
+    }
+  }
+}

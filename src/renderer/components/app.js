@@ -1,0 +1,1547 @@
+import { DEFAULT_PAGE_SIZE, DEFAULT_SORT, state, filteredRecords, getRecord, hasArtworkChange, isDirty, metadataFor, pagedRecords, paginationFor, replaceRecord, saveSelection, setDraftField, setStatusFilter } from '../state/app-state.js';
+import { recordMatchesStatusFilter, recordStatus } from '../state/record-status.mjs';
+import { MusicTable, trackStatusBadge } from './music-table.js';
+import { icon } from './icons.js';
+import { filenameFor } from '../state/sort-records.mjs';
+
+const $ = (selector) => document.querySelector(selector);
+const $$ = (selector) => [...document.querySelectorAll(selector)];
+for (const placeholder of $$('[data-icon]')) placeholder.append(icon(placeholder.dataset.icon));
+await window.musicApp.ready;
+const table = new MusicTable($('#tableViewport'), $('#tableBody'), selectionChanged, activateTrack);
+let selectedMatch = null;
+let currentRenamePreview = null;
+let renamePreviewVersion = 0;
+let artworkPending = false;
+let outputPickerPending = false;
+const metadataReads = new WeakSet();
+let previewAction = null;
+let logRows = 0;
+const reportedJobErrors = new Set();
+const reportedJobOutputs = new Set();
+const reportedJobCompletions = new Set();
+const reportedProviderErrors = new Set();
+const reportedLyricsResults = new Set();
+const queuedLyricsIds = new Set();
+const lyricsRequests = new Map();
+const jobStarts = new Set();
+const activeJobs = new Map();
+const MAX_AUTO_MATCH_TRACKS = 50;
+const MAX_BATCH_SAVE_TRACKS = 50;
+let matchSort = { column: 'matchScore', direction: 'desc' };
+let previewPending = false;
+let matchStarting = false;
+let matchApplying = false;
+let controlsLocked = false;
+let previewJobId = null;
+let previewItemStatuses = new Map();
+let lyricsReviewMode = false;
+let lyricsReviewActiveId = null;
+const lyricsReviewSelections = new Map();
+
+function unwrap(response) {
+  if (response?.ok) return response.result;
+  const error = new Error(response?.error?.message || 'The operation could not be completed.');
+  error.code = response?.error?.code || 'INTERNAL_ERROR';
+  error.details = response?.error?.details;
+  throw error;
+}
+
+function toast(message, type = '') {
+  const item = document.createElement('div'); item.className = `toast ${type}`;
+  item.append(icon(type === 'success' ? 'check' : type === 'error' ? 'issue' : 'info'), message);
+  const region = $('#toastRegion');
+  const host = $$('dialog[open]').at(-1) || document.body;
+  if (region.parentElement !== host) {
+    host.append(region);
+    if (host instanceof HTMLDialogElement) {
+      host.addEventListener('close', () => {
+        if (region.parentElement === host) document.body.append(region);
+      }, { once: true });
+    }
+  }
+  region.append(item); setTimeout(() => item.remove(), 4500);
+}
+
+function timestamp() { return new Intl.DateTimeFormat([], { hour: '2-digit', minute: '2-digit', second: '2-digit' }).format(new Date()); }
+
+function log(message, type = '') {
+  const viewport = $('#logViewport');
+  if (logRows === 0) viewport.replaceChildren();
+  const row = document.createElement('p');
+  const time = document.createElement('span'); time.className = 'muted'; time.textContent = `[${timestamp()}] `;
+  const text = document.createElement('span'); text.textContent = message; if (type === 'error') text.style.color = 'var(--status-danger)';
+  row.append(time, text); viewport.append(row); logRows += 1;
+  while (viewport.children.length > 500) viewport.firstChild.remove();
+  viewport.scrollTop = viewport.scrollHeight;
+}
+
+function issue(message, code = 'ERROR') {
+  state.issues.push({ message, code }); if (state.issues.length > 200) state.issues.shift();
+  renderIssues(); log(`${code}: ${message}`, 'error');
+}
+
+function renderOutputFolder() {
+  const selected = state.outputFolder || '';
+  const pathLabel = $('#outputFolderPath');
+  pathLabel.textContent = selected || 'Choose where edited copies will be saved…';
+  pathLabel.title = selected;
+  pathLabel.classList.toggle('selected', Boolean(selected));
+  pathLabel.classList.toggle('muted', !selected);
+  $('#outputFolderButton').setAttribute('aria-invalid', String(!selected));
+  $('#outputFolderError').hidden = Boolean(selected);
+}
+
+function requireOutputFolder() {
+  if (state.outputFolder) return true;
+  renderOutputFolder();
+  const message = 'Choose an Output Folder before previewing or saving.';
+  issue(message, 'OUTPUT_NOT_SELECTED');
+  toast(message, 'error');
+  return false;
+}
+
+async function chooseOutputFolder() {
+  const button = $('#outputFolderButton');
+  if (button.disabled) return;
+  outputPickerPending = true;
+  renderSummary();
+  const result = await guarded(async () => unwrap(await window.musicApp.output.pickFolder()));
+  outputPickerPending = false;
+  renderSummary();
+  if (!result || result.canceled) return;
+  state.outputFolder = result.path;
+  state.currentPreview = null; resetRenamePreview();
+  if ($('#previewDialog').open) $('#previewDialog').close();
+  renderOutputFolder();
+  log(`Output Folder selected: ${result.path}`);
+  toast('Output Folder saved.', 'success');
+}
+
+function renderIssues() {
+  $('#issueBadge').textContent = `(${state.issues.length})`;
+  const list = $('#issueList'); list.replaceChildren();
+  if (!state.issues.length) { const p = document.createElement('p'); p.className = 'muted'; p.textContent = 'No issues.'; list.append(p); return; }
+  for (const entry of state.issues) { const p = document.createElement('p'); p.textContent = `${entry.code}: ${entry.message}`; list.append(p); }
+}
+
+async function guarded(action, pendingMessage) {
+  try { if (pendingMessage) log(pendingMessage); return await action(); }
+  catch (error) { issue(error.message, error.code); toast(error.message, 'error'); return null; }
+}
+
+function renderSummary(editedFileId) {
+  const statuses = state.records.map((record) => ({ record, status: recordStatus(record, isDirty(record.fileId, record)) }));
+  const done = statuses.filter((item) => item.status.done).length;
+  const incomplete = statuses.length - done;
+  const dirty = statuses.filter((item) => !item.status.done && item.status.dirty).length;
+  const conflicts = statuses.filter((item) => !item.status.done && item.status.conflict).length;
+  const errors = statuses.filter((item) => !item.status.done && item.status.error).length;
+  $('#allCount').textContent = `(${incomplete.toLocaleString()})`; $('#dirtyCount').textContent = `(${dirty})`;
+  $('#conflictCount').textContent = `(${conflicts})`; $('#errorCount').textContent = `(${errors})`; $('#doneCount').textContent = `(${done})`;
+  $('#batchSelection').textContent = `${state.selectedIds.size} track${state.selectedIds.size === 1 ? '' : 's'} selected`;
+  $('#librarySelection').textContent = `${state.selectedIds.size.toLocaleString()} selected`;
+  $('#matchButtonLabel').textContent = `Auto Match (${state.selectedIds.size})`;
+  $('#batchButton').disabled = state.selectedIds.size < 2; $('#matchButton').disabled = state.selectedIds.size < 1;
+  const saveTargets = saveSelection();
+  const saveUnavailable = controlsLocked || previewPending || state.isSaving || artworkPending || outputPickerPending;
+  const artworkUnavailable = artworkPending || previewPending || state.isSaving;
+  $('#artworkButton').disabled = artworkUnavailable || (!state.activeId && state.selectedIds.size < 2);
+  $('#replaceArtwork').disabled = artworkUnavailable;
+  $('#batchArtworkReplace').disabled = artworkUnavailable;
+  $('#batchArtworkRemove').disabled = artworkUnavailable;
+  $('#removeArtwork').disabled = artworkUnavailable || !state.activeId
+    || (!getRecord(state.activeId)?.artwork?.length && state.artworkOperations.get(state.activeId)?.mode !== 'replace');
+  $('#outputFolderButton').disabled = outputPickerPending || previewPending || state.isSaving;
+  $('#clearButton').disabled = controlsLocked || previewPending || state.isSaving;
+  // A save completion clears the saved track's draft. Keep its inputs locked until then.
+  $('#metadataForm').inert = state.isSaving || previewPending;
+  $('#saveButton').disabled = saveUnavailable || !saveTargets.hasChanges;
+  $('#previewBatch').disabled = saveUnavailable || state.selectedIds.size < 2; $('#renameButton').disabled = state.selectedIds.size < 1;
+  const visible = filteredRecords();
+  const currentPage = pagedRecords(visible);
+  const visiblePage = currentPage.records;
+  const selectedVisible = visiblePage.filter((record) => state.selectedIds.has(record.fileId)).length;
+  $('#selectAll').checked = visiblePage.length > 0 && selectedVisible === visiblePage.length;
+  $('#selectAll').indeterminate = selectedVisible > 0 && selectedVisible < visiblePage.length;
+  $('#selectAll').disabled = !visiblePage.length;
+  $('#trackCount').textContent = visible.length.toLocaleString();
+  $('#navArtwork').disabled = $('#artworkButton').disabled;
+  $('#navMatch').disabled = $('#matchButton').disabled;
+  $('#navRename').disabled = $('#renameButton').disabled;
+  renderPagination(currentPage.page);
+  renderInspector(getRecord(state.activeId));
+  table.render(currentPage, editedFileId);
+}
+
+function renderPagination(page) {
+  const first = page.itemCount ? page.startIndex + 1 : 0;
+  $('#paginationSummary').textContent = `Showing ${first}–${page.endIndex} of ${page.itemCount.toLocaleString()}`;
+  $('#paginationPage').textContent = `Page ${page.currentPage} of ${page.totalPages}`;
+  $('#pageSize').value = String(page.pageSize);
+  $('#firstPage').disabled = page.currentPage <= 1;
+  $('#previousPage').disabled = page.currentPage <= 1;
+  $('#nextPage').disabled = page.currentPage >= page.totalPages;
+  $('#lastPage').disabled = page.currentPage >= page.totalPages;
+}
+
+function goToPage(page) {
+  state.currentPage = page;
+  table.viewport.scrollTop = 0;
+  renderSummary();
+}
+
+function selectionChanged() { renderSummary(); }
+
+function arrayValue(value) { return Array.isArray(value) ? value.join('; ') : String(value || ''); }
+function fromField(field, value) { return ['artist', 'albumArtist', 'genre', 'composer'].includes(field) ? value.split(';').map((item) => item.trim()).filter(Boolean) : value; }
+
+function artworkMarkup(target, artwork, staged) {
+  target.replaceChildren();
+  const url = staged?.mode === 'remove' ? '' : staged?.previewDataUrl || artwork?.previewDataUrl;
+  if (url) { const img = document.createElement('img'); img.src = url; img.alt = 'Embedded album artwork'; target.append(img); }
+  else {
+    target.append(icon('artwork'));
+    if (target.id === 'largeArtwork') target.append(staged?.mode === 'remove' ? 'Artwork removal staged' : 'No artwork');
+  }
+}
+
+function renderInspector(record) {
+  $('#inspectorTrack').hidden = !record;
+  $('#inspectorHeading').hidden = Boolean(record);
+  if (!record) return;
+  const metadata = metadataFor(record.fileId);
+  const title = $('#inspectorTitle');
+  title.textContent = metadata.title || filenameFor(record) || 'Untitled track';
+  title.title = title.textContent;
+  const details = $('#inspectorArtistAlbum');
+  details.textContent = [arrayValue(metadata.artist), metadata.album].filter(Boolean).join(' · ');
+  details.title = details.textContent;
+  details.hidden = !details.textContent;
+  $('#inspectorStatus').replaceChildren(trackStatusBadge(record));
+}
+
+function fillEditor(record) {
+  const metadata = metadataFor(record.fileId); $('#editorEmpty').hidden = true; $('#metadataForm').hidden = false; $('#technicalSummary').hidden = false;
+  for (const input of $$('#metadataForm [name]')) {
+    const field = input.dataset.mirror || input.name.replace(/_copy$/, '');
+    const value = arrayValue(metadata[field]);
+    if (input.value !== value) input.value = value;
+  }
+  const op = state.artworkOperations.get(record.fileId);
+  artworkMarkup($('#artworkPreview'), record.artwork?.[0], op);
+  artworkMarkup($('#largeArtwork'), record.artwork?.[0], op);
+  const art = record.artwork?.[0];
+  $('#artworkDetails').textContent = op?.mode === 'replace' ? `${op.mime}, ${formatBytes(op.bytesSize)} (pending)` : op?.mode === 'remove' ? 'Removal pending.' : art ? `${art.mime}, ${formatBytes(art.bytesSize)}${art.dimensions?.[0] ? `, ${art.dimensions[0]}×${art.dimensions[1]}` : ''}` : 'No embedded artwork.';
+  const fields = [
+    ['Format', record.format], ['Codec', record.codec], ['Sample rate', record.sampleRate ? `${record.sampleRate / 1000} kHz` : 'Unknown'],
+    ['Bit depth', record.bitDepth ? `${record.bitDepth}-bit` : 'Unknown'], ['Bit rate', record.bitRate ? `${Math.round(record.bitRate / 1000)} kbps` : 'Unknown'],
+    ['Channels', record.channels || 'Unknown'], ['Duration', duration(record.durationSeconds)], ['File size', formatBytes(record.fileSize)], ['File path', record.absolutePath],
+    ['Write support', record.capabilities?.writeTags ? 'Writable' : record.capabilities?.readOnlyReason || 'Read only']
+  ];
+  const list = $('#technicalList'); list.replaceChildren();
+  for (const [name, value] of fields) { const dt = document.createElement('dt'); dt.textContent = name; const dd = document.createElement('dd'); dd.textContent = String(value ?? 'Unknown'); list.append(dt, dd); }
+  $('#technicalLine').textContent = `${record.format}  |  ${record.sampleRate ? `${record.sampleRate / 1000} kHz` : 'Unknown'}  |  ${record.bitDepth ? `${record.bitDepth}-bit` : 'Unknown'}  |  ${record.channels || '—'} ch  |  ${duration(record.durationSeconds)}`;
+  $('#fileLine').textContent = `File: ${record.absolutePath}  •  Size: ${formatBytes(record.fileSize)}`;
+  renderLyrics(record);
+  renderSummary();
+}
+
+async function activateTrack(fileId) {
+  const existing = getRecord(fileId);
+  if (!existing) return;
+  const changed = state.activeId !== fileId;
+  state.activeId = fileId;
+  fillEditor(existing);
+  const currentLyrics = metadataFor(fileId);
+  if (changed) selectLyricsKind(state.settings.preferSyncedLyrics && currentLyrics.syncedLyrics ? 'synced' : 'plain');
+  if (!metadataReads.has(existing) && !existing.artwork?.some((item) => item.previewDataUrl)) {
+    metadataReads.add(existing);
+    const fresh = await guarded(async () => unwrap(await window.musicApp.metadata.get(fileId)), 'Reading full metadata…');
+    metadataReads.delete(existing);
+    if (!fresh || getRecord(fileId) !== existing) return;
+    replaceRecord(fresh, false, false);
+    if (state.activeId === fileId) fillEditor(fresh);
+    else renderSummary();
+  }
+}
+
+function formatBytes(bytes) {
+  if (!Number(bytes)) return '0 B';
+  const units = ['B', 'KB', 'MB', 'GB']; const power = Math.min(units.length - 1, Math.floor(Math.log(bytes) / Math.log(1024)));
+  return `${(bytes / (1024 ** power)).toFixed(power ? 1 : 0)} ${units[power]}`;
+}
+
+function duration(seconds) { const value = Math.round(Number(seconds) || 0); return `${Math.floor(value / 60)}:${String(value % 60).padStart(2, '0')}`; }
+
+function validateLrc(value) {
+  if (!value) return { valid: true, errors: [] };
+  const errors = []; let previous = -1; let timedLines = 0;
+  String(value).split(/\r?\n/u).forEach((line, index) => {
+    if (!line.trim() || /^\[(?:ar|al|ti|au|by|length|offset|re):/iu.test(line.trim())) return;
+    const stamps = [...line.matchAll(/\[(\d{1,3}):(\d{2})(?:[.:](\d{1,3}))?\]/gu)];
+    if (!stamps.length) { errors.push(`Line ${index + 1}: missing or malformed timestamp`); return; }
+    timedLines += 1;
+    for (const match of stamps) {
+      const seconds = Number(match[1]) * 60 + Number(match[2]) + Number(`0.${match[3] || 0}`);
+      if (Number(match[2]) >= 60 || !Number.isFinite(seconds)) errors.push(`Line ${index + 1}: invalid timestamp`);
+      else if (seconds < previous) errors.push(`Line ${index + 1}: timestamp is out of order`);
+      previous = Math.max(previous, seconds);
+    }
+  });
+  if (String(value).trim() && !timedLines && !errors.length) errors.push('No timestamped lyric line');
+  return { valid: errors.length === 0, errors };
+}
+
+function lyricsInfo(fileId) {
+  let info = state.lyricsById.get(fileId);
+  if (!info) {
+    const record = getRecord(fileId); const plain = record?.metadata?.lyrics || ''; const synced = record?.metadata?.syncedLyrics || '';
+    info = {
+      fileId, status: plain || synced ? 'found' : 'notSearched', source: plain || synced ? 'Embedded' : '—',
+      confidence: null, reason: '', candidate: null, candidates: [], reviewed: false, searchedAt: null, lastError: null
+    };
+    state.lyricsById.set(fileId, info);
+  }
+  return info;
+}
+
+function lyricsType(metadata) {
+  const plain = Boolean(metadata?.lyrics); const synced = Boolean(metadata?.syncedLyrics);
+  return plain && synced ? 'Both' : synced ? 'Synced' : plain ? 'Plain' : 'None';
+}
+
+function renderLyrics(record) {
+  if (!record) return;
+  const info = lyricsInfo(record.fileId); const metadata = metadataFor(record.fileId);
+  const labels = { notSearched: 'Not searched', searching: 'Searching…', found: 'Found', reviewRequired: 'Review Required', notFound: 'Not Found', instrumental: 'Instrumental', failed: 'Failed', cancelled: 'Cancelled', saved: 'Saved' };
+  $('#lyricsStatus').textContent = labels[info.status] || info.status;
+  $('#lyricsStatus').className = `lyrics-status ${info.status}`;
+  $('#lyricsSource').textContent = info.source || '—';
+  $('#lyricsConfidence').textContent = info.confidence ? `${info.confidence[0].toUpperCase()}${info.confidence.slice(1)}${info.candidate?.score !== undefined ? ` (${info.candidate.score})` : ''}` : '—';
+  $('#lyricsType').textContent = info.status === 'instrumental' ? 'Instrumental' : lyricsType(metadata);
+  $('#lyricsReason').textContent = info.lastError?.message || info.reason || '';
+  $('#searchLyrics').disabled = lyricsRequests.has(record.fileId) || !state.settings.enableLyricsLookup;
+  $('#searchLyrics').title = state.settings.enableLyricsLookup ? '' : 'Enable Lyrics Lookup in Settings first.';
+  $('#searchLyrics .button-label').textContent = lyricsRequests.has(record.fileId) ? 'Searching…' : 'Search Lyrics';
+  $('#reviewLyrics').disabled = !info.candidates?.length;
+  $('#keepExistingLyrics').hidden = !(record.metadata?.lyrics || record.metadata?.syncedLyrics);
+  $('#clearLyrics').disabled = !metadata.lyrics && !metadata.syncedLyrics;
+  $('#reviewLyrics .button-label').textContent = 'Review Match';
+  const lrc = validateLrc(metadata.syncedLyrics || '');
+  $('#lrcValidation').textContent = lrc.valid ? 'Timestamps are valid; the original LRC text will be preserved.' : lrc.errors.slice(0, 2).join(' • ');
+  $('#lrcValidation').classList.toggle('invalid', !lrc.valid);
+  $('#syncedLyrics').setAttribute('aria-invalid', String(!lrc.valid));
+}
+
+function selectLyricsKind(kind) {
+  for (const button of $$('.lyrics-kind')) {
+    const selected = button.dataset.lyricsKind === kind;
+    button.classList.toggle('selected', selected); button.setAttribute('aria-selected', String(selected));
+    button.tabIndex = selected ? 0 : -1;
+  }
+  $$('.lyrics-editor').forEach((editor) => editor.classList.toggle('selected', editor.dataset.lyricsEditor === kind));
+}
+
+function lyricsCandidateType(candidate) {
+  return candidate.plainLyrics && candidate.syncedLyrics ? 'Both' : candidate.syncedLyrics ? 'Synced' : candidate.plainLyrics ? 'Plain' : candidate.instrumental ? 'Instrumental' : 'No lyrics';
+}
+
+function setMatchDialogMode(mode) {
+  lyricsReviewMode = mode === 'lyrics';
+  $('#matchDialogTitle').textContent = lyricsReviewMode ? 'Lyrics Match Review' : 'Metadata Match Review';
+  $('#matchDialogDescription').textContent = lyricsReviewMode
+    ? 'Review LRCLIB candidates by track. Applying lyrics only updates the per-file draft.'
+    : 'Review suggestions by track. Applying a match only updates the draft.';
+  $('#matchToolbar').hidden = lyricsReviewMode;
+  $('#candidateTable').classList.toggle('lyrics-review', lyricsReviewMode);
+  $('#applyMatch .button-label').textContent = lyricsReviewMode ? 'Apply Current Lyrics' : 'Apply Current to Draft';
+  $('#applyReviewedMatches .button-label').textContent = lyricsReviewMode ? 'Apply Reviewed Lyrics' : 'Apply Reviewed to Draft';
+}
+
+function lyricsReviewFileIds() {
+  const ids = [...state.lyricsById.entries()]
+    .filter(([fileId, info]) => getRecord(fileId) && info.candidates?.length && info.status === 'reviewRequired')
+    .map(([fileId]) => fileId);
+  if (state.activeId && lyricsInfo(state.activeId).candidates?.length && !ids.includes(state.activeId)) ids.unshift(state.activeId);
+  return ids.slice(0, MAX_AUTO_MATCH_TRACKS);
+}
+
+function openLyricsReview() {
+  const fileIds = lyricsReviewFileIds();
+  if (!fileIds.length) return;
+  setMatchDialogMode('lyrics');
+  lyricsReviewActiveId = fileIds.includes(state.activeId) ? state.activeId : fileIds[0];
+  renderLyricsMatchReview();
+  if (!$('#matchDialog').open) $('#matchDialog').showModal();
+}
+
+function renderLyricsMatchReview() {
+  if (!lyricsReviewMode) return;
+  preserveMatchFocus(renderLyricsCandidates);
+}
+
+function renderLyricsCandidates() {
+  const fileIds = lyricsReviewFileIds();
+  $('#matchProgressText').textContent = `${fileIds.length} track(s) require lyrics review`;
+  $('#matchReviewedText').textContent = `Selected ${[...lyricsReviewSelections.keys()].filter((id) => fileIds.includes(id)).length} / ${fileIds.length}`;
+  $('#providerStatus').textContent = 'LRCLIB • read-only lyrics provider';
+  const tracks = $('#matchTrackList'); tracks.replaceChildren();
+  for (const fileId of fileIds) {
+    const button = document.createElement('button'); button.type = 'button'; button.className = `match-track${lyricsReviewActiveId === fileId ? ' selected' : ''}`;
+    button.dataset.focusKey = `track:${fileId}`;
+    const name = document.createElement('span'); name.className = 'match-track-name'; name.textContent = metadataFor(fileId).title || getRecord(fileId).absolutePath.split(/[\\/]/).pop();
+    const status = document.createElement('span'); status.className = 'match-track-status'; status.textContent = lyricsReviewSelections.has(fileId) ? 'Selected' : 'Review';
+    button.append(name, status); button.addEventListener('click', () => { lyricsReviewActiveId = fileId; activateTrack(fileId); renderLyricsMatchReview(); }); tracks.append(button);
+  }
+  const info = lyricsInfo(lyricsReviewActiveId); const candidates = info.candidates || []; const chosen = lyricsReviewSelections.get(lyricsReviewActiveId);
+  const list = $('#candidateList'); list.replaceChildren();
+  for (const candidate of candidates) {
+    const label = document.createElement('label'); const selected = chosen?.id === candidate.id;
+    label.className = `candidate${selected ? ' selected' : ''}`; label.setAttribute('role', 'row');
+    const radio = document.createElement('input'); radio.type = 'radio'; radio.name = `lyrics-candidate-${lyricsReviewActiveId}`; radio.checked = selected;
+    radio.dataset.focusKey = `lyrics:${lyricsReviewActiveId}:${candidate.id}`;
+    radio.setAttribute('aria-label', `Select lyrics for ${candidate.trackName || 'candidate'}`);
+    const selectionCell = document.createElement('span'); selectionCell.className = 'candidate-select'; selectionCell.setAttribute('role', 'cell'); selectionCell.append(radio); label.append(selectionCell);
+    const values = [candidate.trackName || '—', candidate.artistName || '—', candidate.albumName || '—', duration(candidate.duration), lyricsCandidateType(candidate), candidate.score ?? '—', 'LRCLIB'];
+    for (const value of values) { const cell = document.createElement('span'); cell.setAttribute('role', 'cell'); cell.textContent = String(value); cell.title = String(value); label.append(cell); }
+    label.addEventListener('change', () => { lyricsReviewSelections.set(lyricsReviewActiveId, candidate); renderLyricsMatchReview(); }); list.append(label);
+  }
+  const preview = $('#matchComparison'); preview.replaceChildren();
+  if (chosen) {
+    const content = document.createElement('pre'); content.className = 'lyrics-review-preview';
+    content.textContent = chosen.instrumental ? 'Instrumental' : chosen.syncedLyrics || chosen.plainLyrics || 'This LRCLIB record contains no lyrics.'; preview.append(content);
+  } else { const empty = document.createElement('p'); empty.className = 'empty-state'; empty.textContent = 'Select a candidate to preview Plain or Synced lyrics.'; preview.append(empty); }
+  $('#applyMatch').disabled = !chosen;
+  $('#applyReviewedMatches').disabled = !fileIds.some((id) => lyricsReviewSelections.has(id));
+}
+
+function applyLyricsCandidate(fileId, candidate, { reviewed = false } = {}) {
+  if (!candidate) return;
+  const info = lyricsInfo(fileId); const existing = metadataFor(fileId);
+  if (candidate.instrumental) {
+    info.status = 'instrumental'; info.reason = 'LRCLIB marks this recording as instrumental.';
+  } else {
+    setDraftField(fileId, 'lyrics', candidate.plainLyrics || '');
+    setDraftField(fileId, 'syncedLyrics', candidate.syncedLyrics || '');
+    info.status = 'found'; info.reason = candidate.matchReason || 'Reviewed LRCLIB match.';
+  }
+  info.source = 'LRCLIB'; info.candidate = candidate; info.confidence = candidate.confidence; info.reviewed = reviewed;
+  info.reviewing = false; info.searchedAt = new Date().toISOString(); info.lastError = null;
+  if (state.activeId === fileId) { fillEditor(getRecord(fileId)); renderLyrics(getRecord(fileId)); }
+  renderSummary();
+}
+
+function applyLyricsLookupResult(fileId, result, { automatic = false, requestedMetadata } = {}) {
+  const record = getRecord(fileId); if (!record) return;
+  const info = lyricsInfo(fileId);
+  lyricsReviewSelections.delete(fileId);
+  info.status = result.status; info.candidate = result.candidate || null; info.candidates = result.candidates || [];
+  info.confidence = result.candidate?.confidence || null; info.reason = result.reason || ''; info.source = result.candidate ? 'LRCLIB' : info.source;
+  info.searchedAt = new Date().toISOString(); info.lastError = null;
+  const currentLyrics = metadataFor(fileId);
+  const hasExisting = Boolean(currentLyrics.lyrics || currentLyrics.syncedLyrics);
+  const editedDuringSearch = requestedMetadata && ['lyrics', 'syncedLyrics'].some((field) => requestedMetadata[field] !== currentLyrics[field]);
+  const acceptedStatus = result.status === 'found' || (!state.settings.requireLyricsReview && result.status === 'reviewRequired' && result.candidate?.confidence === 'medium' && !result.candidate?.versionMismatch);
+  const canApply = result.candidate && !result.candidate.instrumental && acceptedStatus
+    && !editedDuringSearch && !(state.settings.preserveExistingLyrics && hasExisting);
+  if (canApply) applyLyricsCandidate(fileId, result.candidate, { reviewed: !automatic });
+  else if (result.candidate && (editedDuringSearch || (hasExisting && state.settings.preserveExistingLyrics))) {
+    info.status = 'reviewRequired'; info.reason = 'Existing or pending lyrics are preserved until you explicitly choose a replacement.';
+  }
+  if (state.activeId === fileId) renderLyrics(record);
+}
+
+async function searchLyrics(fileId = state.activeId) {
+  if (!getRecord(fileId) || lyricsRequests.has(fileId)) return;
+  if (!state.settings.enableLyricsLookup) { toast('Enable Lyrics Lookup in Settings first.', 'error'); return; }
+  const info = lyricsInfo(fileId); info.status = 'searching'; info.lastError = null;
+  const metadata = metadataFor(fileId);
+  lyricsRequests.set(fileId, metadata);
+  if (state.activeId === fileId) renderLyrics(getRecord(fileId));
+  try {
+    const result = unwrap(await window.musicApp.lyrics.search({ fileId, metadata }));
+    if (lyricsRequests.get(fileId) !== metadata || !getRecord(fileId)) return;
+    applyLyricsLookupResult(fileId, result, { requestedMetadata: metadata });
+    log(`Lyrics lookup for ${getRecord(fileId)?.absolutePath?.split(/[\\/]/).pop()}: ${result.status}.`);
+  } catch (error) {
+    if (lyricsRequests.get(fileId) !== metadata) return;
+    info.status = 'failed'; info.lastError = { code: error.code, message: error.message };
+    issue(`${getRecord(fileId)?.absolutePath}: ${error.message}`, error.code); toast(error.message, 'error');
+  } finally {
+    if (lyricsRequests.get(fileId) === metadata) lyricsRequests.delete(fileId);
+    if (state.activeId === fileId) renderLyrics(getRecord(fileId));
+  }
+}
+
+async function startLyricsBatch(fileIds) {
+  fileIds = fileIds.filter((fileId) => getRecord(fileId) && !lyricsRequests.has(fileId));
+  if (!state.settings.enableLyricsLookup || !fileIds.length) return;
+  if (state.matchReview?.job && ['queued', 'running'].includes(state.matchReview.job.state)) {
+    fileIds.forEach((fileId) => queuedLyricsIds.add(fileId));
+    log(`Queued LRCLIB lookup for ${fileIds.length} reviewed track(s) until Auto Match finishes.`);
+    return;
+  }
+  const items = fileIds.map((fileId) => ({ fileId, metadata: metadataFor(fileId) }));
+  for (const { fileId, metadata } of items) {
+    const info = lyricsInfo(fileId); info.status = 'searching'; info.lastError = null;
+    lyricsRequests.set(fileId, metadata);
+  }
+  renderLyrics(getRecord(state.activeId));
+  const start = await startJob(() => window.musicApp.lyrics.startBatch(items), `Starting LRCLIB lookup for ${fileIds.length} reviewed track(s)…`);
+  if (start.job) {
+    if (!start.progress) updateJob(start.job);
+  } else {
+    for (const { fileId, metadata } of items) {
+      if (lyricsRequests.get(fileId) !== metadata) continue;
+      lyricsRequests.delete(fileId);
+      const info = lyricsInfo(fileId);
+      if (info.status === 'searching') { info.status = 'failed'; info.reason = 'Could not start lyrics lookup. See Issues for details.'; }
+    }
+    renderLyrics(getRecord(state.activeId));
+  }
+}
+
+function syncLyricsJob(job) {
+  for (const [fileId, result] of Object.entries(job.results || {})) {
+    const key = `${job.id}:${fileId}`;
+    if (reportedLyricsResults.has(key)) continue;
+    reportedLyricsResults.add(key);
+    const requestedMetadata = lyricsRequests.get(fileId);
+    lyricsRequests.delete(fileId);
+    if (requestedMetadata) applyLyricsLookupResult(fileId, result, { automatic: true, requestedMetadata });
+  }
+  for (const [fileId, status] of Object.entries(job.itemStatuses || {})) {
+    if (status !== 'cancelled' || !getRecord(fileId)) continue;
+    const key = `${job.id}:${fileId}`;
+    if (reportedLyricsResults.has(key)) continue;
+    reportedLyricsResults.add(key);
+    lyricsRequests.delete(fileId);
+    const info = lyricsInfo(fileId); info.status = 'cancelled'; info.reason = 'Lyrics lookup was cancelled; no pending lyrics were changed.';
+  }
+  for (const error of job.errors || []) {
+    const record = state.records.find((item) => item.absolutePath === error.path || item.fileId === error.path);
+    if (!record) continue;
+    const key = `${job.id}:${record.fileId}`;
+    if (reportedLyricsResults.has(key)) continue;
+    reportedLyricsResults.add(key);
+    lyricsRequests.delete(record.fileId);
+    const info = lyricsInfo(record.fileId); info.status = 'failed'; info.lastError = error;
+  }
+  if (state.activeId && getRecord(state.activeId)) renderLyrics(getRecord(state.activeId));
+}
+
+async function importSelection(type) {
+  if (controlsLocked) return;
+  setLocked(true);
+  const result = await guarded(async () => unwrap(await (type === 'files' ? window.musicApp.library.pickFiles() : window.musicApp.library.pickFolder())));
+  if (!result || result.canceled) { setLocked(false); return; }
+  if (!activeJobs.size) {
+    $('#jobTitle').textContent = 'Scanning library…';
+    $('#jobProgress').value = 0;
+    $('#jobProgressText').textContent = 'Preparing scan…';
+    $('#jobCurrent').textContent = '';
+  }
+  const scan = await guarded(async () => unwrap(await window.musicApp.library.scan({ paths: result.paths, recursive: state.settings.recursiveImport })), `Scanning ${result.paths.length} selected location(s)…`);
+  setLocked(false);
+  if (!activeJobs.size) {
+    $('#jobTitle').textContent = scan && (scan.records.length || !scan.errors.length) ? 'Scan complete' : 'Scan failed';
+    $('#jobProgress').value = scan ? 100 : 0;
+    $('#jobProgressText').textContent = scan ? `${scan.records.length} read / ${scan.errors.length} failed` : 'See Issues for details.';
+    $('#jobCurrent').textContent = '';
+  }
+  if (!scan) return;
+  for (const record of scan.records) replaceRecord(record, false);
+  state.sort = { ...DEFAULT_SORT }; state.currentPage = 1; state.pageSize = DEFAULT_PAGE_SIZE;
+  renderSortHeaders();
+  for (const error of scan.errors) issue(`${error.path}: ${error.error.message}`, error.error.code);
+  log(`Scan complete: ${scan.records.length} read, ${scan.errors.length} failed.`, scan.errors.length ? 'error' : '');
+  const imported = `Imported ${scan.records.length} track${scan.records.length === 1 ? '' : 's'}.`;
+  toast(scan.errors.length ? `${imported} ${scan.errors.length} failed. See Issues for details.` : imported, scan.errors.length ? 'error' : 'success');
+  const active = getRecord(state.activeId);
+  if (active) fillEditor(active);
+  else renderSummary();
+}
+
+function setLocked(locked) {
+  controlsLocked = locked;
+  $('#importFilesButton').disabled = locked;
+  $('#importFolderButton').disabled = locked;
+  $('#tableViewport').setAttribute('aria-busy', String(locked));
+  renderSummary();
+}
+
+async function stageArtwork() {
+  const fileId = state.activeId;
+  if (!fileId || artworkPending) return;
+  const result = await pickArtwork();
+  if (!result || result.canceled || !getRecord(fileId)) return;
+  state.artworkOperations.set(fileId, { mode: 'replace', ...result });
+  if (state.activeId === fileId) fillEditor(getRecord(fileId));
+  else renderSummary();
+  toast('Artwork staged. Preview & Save to write it.');
+}
+
+async function pickArtwork() {
+  artworkPending = true;
+  renderSummary();
+  try {
+    return await guarded(async () => unwrap(await window.musicApp.artwork.pick()));
+  } finally {
+    artworkPending = false;
+    renderSummary();
+  }
+}
+
+async function stageBatchArtwork() {
+  if (artworkPending) return;
+  const ids = [...state.selectedIds];
+  const result = await pickArtwork();
+  if (!result || result.canceled || ids.length !== state.selectedIds.size || !ids.every((id) => state.selectedIds.has(id))) return;
+  state.batchArtworkOperation = { mode: 'replace', ...result };
+  $('#batchArtworkStatus').textContent = `${result.mime}, ${formatBytes(result.bytesSize)} (REPLACE)`;
+  openBatchDialog(); toast(`Artwork replacement staged for ${state.selectedIds.size} selected tracks.`);
+}
+
+function removeBatchArtwork() {
+  state.batchArtworkOperation = { mode: 'remove' }; $('#batchArtworkStatus').textContent = 'CLEAR (remove embedded artwork)';
+}
+
+function removeArtwork() { if (!state.activeId) return; state.artworkOperations.set(state.activeId, { mode: 'remove' }); fillEditor(getRecord(state.activeId)); toast('Artwork removal staged.'); }
+
+async function previewMetadata(fileId) {
+  const preview = await guarded(async () => unwrap(await window.musicApp.metadata.preview({ fileId, patch: state.drafts.get(fileId) || {}, artworkOperation: hasArtworkChange(fileId) ? state.artworkOperations.get(fileId) : null })), 'Preparing save preview…');
+  if (preview && getRecord(fileId)) showPreview(preview, 'metadata');
+}
+
+function displayValue(value) { if (Array.isArray(value)) return value.join('; ') || '(empty)'; return value === '' || value === null || value === undefined ? '(empty)' : String(value); }
+
+function preserveMatchFocus(render) {
+  const dialog = $('#matchDialog');
+  const focusKey = dialog.contains(document.activeElement) ? document.activeElement.dataset.focusKey : null;
+  render();
+  if (focusKey) dialog.querySelector(`[data-focus-key="${CSS.escape(focusKey)}"]`)?.focus({ preventScroll: true });
+}
+
+const PREVIEW_STATUS_LABELS = Object.freeze({
+  ready: 'Ready', pending: 'Pending', searching: 'Saving…', saving: 'Saving…', saved: 'Saved & verified',
+  unchanged: 'No changes', blocked: 'Conflict', skipped: 'Skipped', failed: 'Failed', conflict: 'Conflict', cancelled: 'Cancelled'
+});
+
+function setPreviewItemStatus(fileId, status, detail = '') {
+  const normalized = status === 'searching' ? 'saving' : status;
+  previewItemStatuses.set(fileId, normalized);
+  const element = document.querySelector(`[data-preview-status="${CSS.escape(fileId)}"]`);
+  if (element) {
+    element.className = `preview-file-status ${normalized}`;
+    element.textContent = PREVIEW_STATUS_LABELS[normalized] || normalized;
+    element.title = detail;
+  }
+}
+
+function renderPreviewProgress(job = null) {
+  const statuses = [...previewItemStatuses.values()];
+  const count = (name) => statuses.filter((status) => status === name).length;
+  const complete = count('saved') + count('skipped') + count('failed') + count('conflict') + count('cancelled');
+  const total = state.currentPreview?.entries?.length || statuses.length;
+  const prefix = job ? `Processed ${job.processed} / ${job.total}` : `${complete} / ${total} processed`;
+  $('#previewProgress').textContent = `${prefix} • ${count('saved')} successful, ${count('failed')} failed, ${count('skipped')} skipped, ${count('conflict') + count('blocked')} conflict, ${count('cancelled')} cancelled`;
+}
+
+export function showPreview(preview, type) {
+  state.currentPreview = preview; previewAction = type;
+  previewJobId = null; previewItemStatuses = new Map();
+  const list = $('#changeList'); list.replaceChildren();
+  $('#previewOutput').textContent = state.outputFolder ? `Output Folder · ${state.outputFolder}` : '';
+  const changes = preview.entries.flatMap((entry) => entry.changes.map((change) => ({ ...change, path: entry.path })));
+  const warnings = preview.warnings || [];
+  const affected = preview.affected ?? preview.entries.filter((entry) => entry.changes.length).length;
+  $('#previewSummary').textContent = `${preview.entries.length} file(s) selected, ${affected} affected, ${changes.length} change(s)${preview.conflicts ? `, ${preview.conflicts} conflict(s)` : ''}${warnings.length ? ` • ${warnings.join(' ')}` : ''}.`;
+  for (const entry of preview.entries) {
+    const blocked = Boolean(entry.conflict || entry.outputConflict);
+    const initialStatus = !entry.changes.length ? 'unchanged' : blocked ? 'blocked' : 'ready';
+    previewItemStatuses.set(entry.fileId, initialStatus);
+    const group = document.createElement('section'); group.className = 'preview-file';
+    const header = document.createElement('div'); header.className = 'preview-file-header';
+    const name = document.createElement('span'); name.className = 'preview-file-name';
+    name.textContent = entry.path.split(/[\\/]/).pop() || entry.path; name.title = `${entry.path}${entry.outputPath ? ` → ${entry.outputPath}` : ''}`;
+    const status = document.createElement('span'); status.dataset.previewStatus = entry.fileId;
+    status.className = `preview-file-status ${initialStatus}`; status.textContent = PREVIEW_STATUS_LABELS[initialStatus];
+    header.append(name, status); group.append(header);
+    if (entry.changes.length) {
+      const headings = document.createElement('div'); headings.className = 'preview-change-header';
+      for (const label of ['Field', 'Before', 'After']) { const cell = document.createElement('span'); cell.textContent = label; headings.append(cell); }
+      group.append(headings);
+      for (const change of entry.changes) {
+        const row = document.createElement('div'); row.className = 'preview-change-row';
+        for (const [className, value] of [['', change.field], ['before', displayValue(change.before)], ['after', displayValue(change.after)]]) {
+          const cell = document.createElement(className ? 'span' : 'strong'); cell.className = className; cell.textContent = value; cell.title = value; row.append(cell);
+        }
+        group.append(row);
+      }
+    } else {
+      const empty = document.createElement('p'); empty.className = 'preview-file-empty'; empty.textContent = 'No metadata changes; this file will be skipped.'; group.append(empty);
+    }
+    list.append(group);
+  }
+  renderPreviewProgress();
+  $('#confirmSave').disabled = !changes.length || (type === 'metadata' && (Boolean(preview.conflicts) || warnings.length > 0)); $('#previewDialog').showModal();
+}
+
+async function confirmPreview() {
+  const preview = state.currentPreview; if (!preview || state.isSaving) return;
+  state.isSaving = true;
+  $('#confirmSave').disabled = true;
+  renderSummary();
+  let batchStarted = false;
+  try {
+    if (previewAction === 'metadata') {
+      setPreviewItemStatus(preview.entries[0].fileId, 'saving'); renderPreviewProgress();
+      const result = await guarded(async () => unwrap(await window.musicApp.metadata.save(preview.previewId)), 'Saving metadata…');
+      if (result) {
+        if (result.sourceRecord) replaceRecord(result.sourceRecord);
+        setPreviewItemStatus(preview.entries[0].fileId, result.unchanged ? 'skipped' : 'saved');
+        if (result.unchanged) toast('No changes to save.');
+        else { log(`Saved and verified Output copy: ${result.outputPath}`); toast('Output copy saved and verified. Source unchanged.', 'success'); }
+        if (state.activeId) fillEditor(getRecord(state.activeId));
+      } else setPreviewItemStatus(preview.entries[0].fileId, 'failed');
+      renderPreviewProgress();
+    } else {
+      const { job, progress } = await startJob(() => window.musicApp.batch.save(preview.previewId), 'Starting batch save…');
+      if (job) {
+        batchStarted = true;
+        previewJobId = job.id;
+        state.batchArtworkOperation = null; $('#batchArtworkStatus').textContent = 'KEEP (no change)';
+        if (progress) syncPreviewSaveJob(progress);
+        else updateJob(job);
+      } else for (const entry of preview.entries) if (previewItemStatuses.get(entry.fileId) === 'ready') setPreviewItemStatus(entry.fileId, 'failed');
+    }
+  } finally {
+    if (!batchStarted) state.isSaving = false;
+    $('#confirmSave').disabled = true;
+    renderSummary();
+  }
+}
+
+function operations() {
+  const result = {};
+  for (const [field, prefix] of [['artist', 'Artist'], ['album', 'Album'], ['genre', 'Genre'], ['date', 'Date']]) {
+    const mode = $(`#batch${prefix}Mode`).value; result[field] = { operation: mode, value: $(`#batch${prefix}Value`).value };
+  }
+  return result;
+}
+
+function cloneDraft(fileId) {
+  return Object.fromEntries(Object.entries(state.drafts.get(fileId) || {}).map(([field, value]) => [field, Array.isArray(value) ? [...value] : value]));
+}
+
+function batchSnapshot(fileIds) {
+  return fileIds.map((fileId) => ({
+    fileId,
+    patch: cloneDraft(fileId),
+    artworkOperation: hasArtworkChange(fileId) ? { ...state.artworkOperations.get(fileId) } : null
+  }));
+}
+
+async function previewBatch(fileIds = saveSelection().fileIds) {
+  const preview = await guarded(async () => unwrap(await window.musicApp.batch.preview({
+    items: batchSnapshot(fileIds), operations: operations(), cleanup: $('#cleanupStrings').checked,
+    find: $('#findText').value, replace: $('#replaceText').value, sequential: $('#sequentialTracks').checked, startTrack: $('#startTrack').value,
+    artworkOperation: state.batchArtworkOperation
+  })), 'Preparing batch preview…');
+  if (preview && fileIds.every((fileId) => getRecord(fileId))) showPreview(preview, 'batch');
+}
+
+async function previewSave(forceBatch = false) {
+  if (controlsLocked || previewPending || state.isSaving || artworkPending || outputPickerPending) return;
+  const targets = saveSelection();
+  if ((!targets.hasChanges && !forceBatch) || !requireOutputFolder()) return;
+  if (targets.fileIds.length > MAX_BATCH_SAVE_TRACKS) {
+    const message = `Preview & Save supports at most ${MAX_BATCH_SAVE_TRACKS} tracks at a time. ${targets.fileIds.length} are currently selected.`;
+    issue(message, 'BATCH_SAVE_LIMIT'); toast(message, 'error'); return;
+  }
+  for (const fileId of targets.fileIds) {
+    const check = validateLrc(metadataFor(fileId).syncedLyrics || '');
+    if (!check.valid) {
+      const message = `${getRecord(fileId)?.absolutePath?.split(/[\\/]/).pop() || fileId}: fix invalid LRC timestamps before Preview & Save.`;
+      issue(message, 'LRC_INVALID'); toast(message, 'error'); return;
+    }
+  }
+  previewPending = true;
+  renderSummary();
+  try {
+    if (forceBatch || targets.mode === 'batch') await previewBatch(targets.fileIds);
+    else await previewMetadata(targets.fileIds[0]);
+  } finally {
+    previewPending = false;
+    renderSummary();
+  }
+}
+
+function syncPreviewSaveJob(job) {
+  if (job.type !== 'batch-save' || job.id !== previewJobId || !state.currentPreview) return;
+  for (const entry of state.currentPreview.entries) {
+    const status = job.itemStatuses?.[entry.fileId];
+    if (!status) continue;
+    const error = (job.errors || []).find((item) => item.path === entry.path);
+    setPreviewItemStatus(entry.fileId, status, error ? `${error.code}: ${error.message}` : '');
+  }
+  renderPreviewProgress(job);
+}
+
+async function startJob(request, message) {
+  const updates = new Map();
+  jobStarts.add(updates);
+  try {
+    const job = await guarded(async () => unwrap(await request()), message);
+    return { job, progress: updates.get(job?.id) };
+  } finally {
+    jobStarts.delete(updates);
+  }
+}
+
+function renderJob(job) {
+  state.currentJob = job;
+  const matching = job.type === 'metadata-match'; const lyricsLookup = job.type === 'lyrics-lookup'; const lookup = matching || lyricsLookup;
+  $('#savedLabel').textContent = lookup ? 'Matched' : 'Saved';
+  $('#skippedLabel').textContent = lookup ? 'Not Found' : 'Skipped';
+  $('#conflictLabel').textContent = lookup ? 'Cancelled' : 'Conflict';
+  $('#jobTitle').textContent = job.state === 'running' || job.state === 'queued'
+    ? matching ? 'Searching metadata…' : lyricsLookup ? 'Searching lyrics…' : job.type === 'batch-save' ? 'Saving metadata…' : 'Working…'
+    : job.state[0].toUpperCase() + job.state.slice(1);
+  $('#jobBadge').textContent = `(${activeJobs.size})`;
+  $('#jobProgress').value = job.percent || 0; $('#jobProgressText').textContent = `Processed ${job.processed} / ${job.total} (${job.percent || 0}%)`;
+  $('#jobCurrent').textContent = job.currentFile ? `Current file: ${job.currentFile}` : job.state === 'completed' ? 'Operation finished.' : 'No active file.';
+  const elapsed = Math.max(0, Math.round(((job.finishedAt || Date.now()) - job.startedAt) / 1000)); $('#jobTiming').textContent = `Elapsed: ${Math.floor(elapsed / 60)}:${String(elapsed % 60).padStart(2, '0')}`;
+  $('#savedCount').textContent = lookup ? job.matched || 0 : job.saved;
+  $('#skippedCount').textContent = lookup ? job.noMatch || 0 : job.skipped;
+  $('#failedCount').textContent = job.failed; $('#jobConflictCount').textContent = lookup ? job.cancelled || 0 : job.conflict;
+  $('#cancelJob').disabled = !['queued', 'running'].includes(job.state);
+}
+
+function updateJob(job) {
+  for (const updates of jobStarts) updates.set(job.id, job);
+  const wasSaving = state.isSaving;
+  const running = ['queued', 'running'].includes(job.state);
+  activeJobs.delete(job.id);
+  if (running) activeJobs.set(job.id, job);
+  if (job.type === 'batch-save') state.isSaving = running;
+  renderJob([...activeJobs.values()].at(-1) || job);
+  const matching = job.type === 'metadata-match'; const lyricsLookup = job.type === 'lyrics-lookup'; const lookup = matching || lyricsLookup;
+  if (matching) syncMatchJob(job);
+  else if (lyricsLookup) syncLyricsJob(job);
+  else syncPreviewSaveJob(job);
+  if (!running && !reportedJobCompletions.has(job.id)) {
+    reportedJobCompletions.add(job.id);
+    log(lookup
+      ? `${matching ? 'Auto Match' : 'Lyrics lookup'} ${job.state}: ${job.matched || 0} matched, ${job.noMatch || 0} without a match, ${job.failed || 0} failed, ${job.cancelled || 0} cancelled.`
+      : `Batch ${job.state}: ${job.saved} saved, ${job.failed} failed, ${job.conflict} conflict.`);
+    if (!lookup) {
+      const incomplete = job.skipped > 0 || job.failed > 0 || job.conflict > 0 || job.state === 'canceled';
+      const message = `Batch ${job.state}: ${job.saved} saved, ${job.skipped} skipped, ${job.failed} failed, ${job.conflict} conflict.`;
+      toast(message, incomplete ? 'error' : 'success');
+    }
+  }
+  if (matching && ['completed', 'canceled'].includes(job.state) && queuedLyricsIds.size) {
+    const ids = [...queuedLyricsIds].filter((fileId) => getRecord(fileId)); queuedLyricsIds.clear();
+    queueMicrotask(() => startLyricsBatch(ids));
+  }
+  if (job.state === 'completed' || job.state === 'canceled') {
+    for (const error of job.errors || []) {
+      const key = `${job.id}:${error.path}:${error.code}`;
+      if (!reportedJobErrors.has(key)) { reportedJobErrors.add(key); issue(`${error.path}: ${error.message}`, error.code); }
+    }
+  }
+  for (const result of Object.values(job.results || {})) {
+    if (!result?.outputPath) continue;
+    const key = `${job.id}:${result.outputPath}`;
+    if (!reportedJobOutputs.has(key)) {
+      reportedJobOutputs.add(key);
+      log(`Saved and verified Output copy: ${result.outputPath}`);
+    }
+  }
+  if (wasSaving !== state.isSaving) renderSummary();
+}
+
+function validateMatchSelection() {
+  const count = state.selectedIds.size;
+  if (count >= 1 && count <= MAX_AUTO_MATCH_TRACKS) return true;
+  const message = count > MAX_AUTO_MATCH_TRACKS
+    ? `Auto Match supports at most ${MAX_AUTO_MATCH_TRACKS} tracks. ${count} are currently selected.`
+    : 'Select at least one track before starting Auto Match.';
+  issue(message, count > MAX_AUTO_MATCH_TRACKS ? 'AUTO_MATCH_LIMIT' : 'INVALID_SELECTION');
+  toast(message, 'error');
+  return false;
+}
+
+function createMatchReview(fileIds) {
+  const activeFileId = fileIds.includes(state.activeId) ? state.activeId : fileIds[0];
+  state.matchReview = {
+    jobId: null, fileIds, activeFileId, job: null, providers: [],
+    results: new Map(), selections: new Map(), applied: new Set(),
+    statuses: Object.fromEntries(fileIds.map((id) => [id, 'pending']))
+  };
+  if (state.activeId !== activeFileId) activateTrack(activeFileId);
+  selectedMatch = null;
+}
+
+async function openMatchReview() {
+  if (!validateMatchSelection()) return;
+  setMatchDialogMode('metadata');
+  const selected = [...state.selectedIds];
+  const current = state.matchReview;
+  if (matchStarting && current) {
+    renderMatchReview();
+    if (!$('#matchDialog').open) $('#matchDialog').showModal();
+    return;
+  }
+  const sameSelection = current && current.fileIds.length === selected.length && current.fileIds.every((id) => state.selectedIds.has(id));
+  if (current?.job && ['queued', 'running'].includes(current.job.state)) {
+    if (!sameSelection) toast('An Auto Match batch is already running. Cancel it in Jobs before starting another.', 'error');
+    renderMatchReview();
+    if (!$('#matchDialog').open) $('#matchDialog').showModal();
+    return;
+  }
+  if (sameSelection && current.job) {
+    renderMatchReview();
+    if (!$('#matchDialog').open) $('#matchDialog').showModal();
+    return;
+  }
+  createMatchReview(selected);
+  renderMatchReview();
+  $('#matchDialog').showModal();
+  await startMatchBatch();
+}
+
+async function searchMatches() {
+  if (matchStarting || matchApplying) return;
+  if (!validateMatchSelection()) return;
+  if (state.matchReview?.job && ['queued', 'running'].includes(state.matchReview.job.state)) {
+    toast('This Auto Match batch is still running. Cancel it in Jobs before retrying.', 'error');
+    return;
+  }
+  createMatchReview([...state.selectedIds]);
+  renderMatchReview();
+  await startMatchBatch();
+}
+
+async function startMatchBatch() {
+  const review = state.matchReview;
+  if (!review) return;
+  matchStarting = true;
+  renderMatchReview();
+  const { job, progress } = await startJob(() => window.musicApp.match.startBatch(review.fileIds), `Starting Auto Match for ${review.fileIds.length} track(s)…`);
+  matchStarting = false;
+  if (!job || state.matchReview !== review) { renderMatchReview(); return; }
+  const latestJob = review.job?.id === job.id ? review.job : job;
+  review.jobId = latestJob.id; review.job = latestJob; review.providers = latestJob.providers || [];
+  for (const provider of review.providers.filter((item) => !item.available)) {
+    const key = `${job.id}:provider:${provider.providerId}`;
+    if (!reportedProviderErrors.has(key)) {
+      reportedProviderErrors.add(key);
+      log(`${provider.displayName} unavailable: ${provider.reason}`, 'error');
+    }
+  }
+  if (!progress) updateJob(latestJob);
+  else renderMatchReview();
+}
+
+function syncMatchJob(job) {
+  const review = state.matchReview;
+  if (!review || (review.jobId && review.jobId !== job.id)) return;
+  review.jobId = job.id; review.job = job; review.providers = job.providers || review.providers;
+  for (const [fileId, status] of Object.entries(job.itemStatuses || {})) review.statuses[fileId] = status;
+  for (const [fileId, result] of Object.entries(job.results || {})) {
+    review.results.set(fileId, result);
+    for (const error of result.providerErrors || []) {
+      const key = `${job.id}:${fileId}:${error.providerId}:${error.code}`;
+      if (!reportedProviderErrors.has(key)) {
+        reportedProviderErrors.add(key);
+        issue(`${error.source} failed for ${metadataFor(fileId).title || 'untitled track'}: ${error.message}`, error.code);
+      }
+    }
+  }
+  renderMatchReview();
+}
+
+function renderProviderStatus() {
+  const container = $('#providerStatus'); container.replaceChildren();
+  const providers = state.matchReview?.providers || [];
+  if (!providers.length) { container.textContent = 'Provider availability will appear when the batch starts.'; return; }
+  for (const provider of providers) {
+    const chip = document.createElement('span'); chip.className = `provider-chip${provider.available ? '' : ' unavailable'}`;
+    chip.textContent = `${provider.displayName}: ${provider.available ? provider.mode === 'fingerprint' ? 'Fingerprint only' : 'Available' : 'Unavailable'}`;
+    chip.title = provider.reason || '';
+    container.append(chip);
+  }
+}
+
+function renderMatchReview() {
+  preserveMatchFocus(renderMetadataCandidates);
+}
+
+function renderMetadataCandidates() {
+  const review = state.matchReview;
+  if (!review) return;
+  const job = review.job;
+  if (lyricsReviewMode) return;
+  $('#searchMatches').disabled = matchStarting || matchApplying || ['queued', 'running'].includes(job?.state);
+  $('#matchProgressText').textContent = `Processed ${job?.processed || 0} / ${job?.total || review.fileIds.length}`;
+  $('#matchReviewedText').textContent = `Reviewed ${review.selections.size} / ${review.fileIds.length}`;
+  renderProviderStatus();
+  const tracks = $('#matchTrackList'); tracks.replaceChildren();
+  for (const fileId of review.fileIds) {
+    const metadata = metadataFor(fileId);
+    const button = document.createElement('button'); button.type = 'button'; button.className = `match-track${review.activeFileId === fileId ? ' selected' : ''}`;
+    button.dataset.focusKey = `track:${fileId}`;
+    const name = document.createElement('span'); name.className = 'match-track-name'; name.textContent = metadata.title || getRecord(fileId)?.absolutePath?.split(/[\\/]/).pop() || 'Untitled track';
+    const status = document.createElement('span'); status.className = 'match-track-status';
+    const rawStatus = review.applied.has(fileId) ? 'applied' : review.selections.has(fileId) ? 'reviewed' : review.statuses[fileId] || 'pending';
+    status.textContent = ({ pending: 'Pending', searching: 'Searching', matched: 'Matched', 'no-match': 'No Match', failed: 'Failed', cancelled: 'Cancelled', applied: 'Applied', reviewed: 'Reviewed' })[rawStatus] || rawStatus;
+    button.append(name, status);
+    button.addEventListener('click', () => { review.activeFileId = fileId; activateTrack(fileId); renderMatchReview(); });
+    tracks.append(button);
+  }
+  renderCandidates();
+  $('#applyReviewedMatches').disabled = matchApplying || review.selections.size === 0;
+}
+
+function sortedCandidates(candidates) {
+  const direction = matchSort.direction === 'asc' ? 1 : -1;
+  return [...candidates].sort((left, right) => {
+    const a = matchSort.column === 'matchScore' ? Number(left.matchScore) : String(left.source || '');
+    const b = matchSort.column === 'matchScore' ? Number(right.matchScore) : String(right.source || '');
+    return (typeof a === 'number' ? a - b : a.localeCompare(b, undefined, { sensitivity: 'base' })) * direction;
+  });
+}
+
+function renderCandidates(emptyMessage) {
+  const review = state.matchReview; const list = $('#candidateList'); list.replaceChildren();
+  if (!review) return;
+  const fileId = review.activeFileId; const result = review.results.get(fileId);
+  const candidates = sortedCandidates(result?.candidates || []);
+  const chosen = review.selections.get(fileId);
+  selectedMatch = chosen?.candidate || null;
+  $('#applyMatch').disabled = matchApplying || !chosen;
+  if (!candidates.length) {
+    const empty = document.createElement('p'); empty.className = 'empty-state';
+    const status = review.statuses[fileId];
+    empty.textContent = emptyMessage || (['pending', 'searching'].includes(status)
+      ? `${status === 'pending' ? 'Waiting to search' : 'Searching providers'}…`
+      : status === 'failed' ? 'This track failed. See Issues for details.' : 'No plausible match was found. The draft is unchanged.');
+    list.append(empty); renderMatchComparison(); return;
+  }
+  for (const candidate of candidates) {
+    const label = document.createElement('label');
+    const isChosen = chosen?.candidate?.sourceId === candidate.sourceId && chosen?.candidate?.source === candidate.source;
+    label.className = `candidate${isChosen ? ' selected' : ''}`; label.setAttribute('role', 'row');
+    const radio = document.createElement('input'); radio.type = 'radio'; radio.name = `candidate-${fileId}`; radio.checked = isChosen; radio.setAttribute('aria-label', `Select ${candidate.title || 'candidate'} from ${candidate.source}`);
+    radio.dataset.focusKey = `candidate:${fileId}:${candidate.source}:${candidate.sourceId}`;
+    const selectionCell = document.createElement('span'); selectionCell.className = 'candidate-select'; selectionCell.setAttribute('role', 'cell'); selectionCell.append(radio);
+    const values = [
+      [candidate.title || '—', ''],
+      [(candidate.artist || []).join('; ') || '—', ''],
+      [candidate.album || '—', ''],
+      [candidate.matchScore ?? '—', 'score'],
+      [candidate.source || '—', 'source']
+    ];
+    label.append(selectionCell);
+    for (const [value, className] of values) { const cell = document.createElement('span'); cell.className = className; cell.setAttribute('role', 'cell'); cell.textContent = value; cell.title = String(value); label.append(cell); }
+    label.addEventListener('change', () => {
+      const fields = new Set(candidateFields(candidate).map(([field]) => field));
+      review.selections.set(fileId, { candidate, fields }); selectedMatch = candidate; renderMatchReview();
+    });
+    list.append(label);
+  }
+  renderMatchComparison();
+}
+
+function candidateFields(candidate) {
+  const fields = [];
+  const add = (field, label, value) => {
+    if (value !== null && value !== undefined && value !== '' && (!Array.isArray(value) || value.length)) fields.push([field, label, value]);
+  };
+  add('title', 'Title', candidate.title);
+  add('artist', 'Artist', candidate.artist);
+  add('album', 'Album', candidate.album);
+  add('date', 'Date', candidate.releaseDate);
+  add('trackNumber', 'Track', candidate.trackNumber === null ? null : String(candidate.trackNumber));
+  add('discNumber', 'Disc', candidate.discNumber === null ? null : String(candidate.discNumber));
+  add('genre', 'Genre', candidate.genre ? [candidate.genre] : null);
+  add('musicBrainzRecordingId', 'Recording ID', candidate.musicBrainzRecordingId);
+  add('musicBrainzReleaseId', 'Release ID', candidate.releaseId);
+  if (candidate.releaseId && candidate.artworkUrl?.startsWith('https://coverartarchive.org/')) add('artwork', 'Artwork', 'Cover Art Archive');
+  return fields;
+}
+
+function renderMatchComparison() {
+  const review = state.matchReview; const container = $('#matchComparison'); container.replaceChildren();
+  const fileId = review?.activeFileId; const selection = fileId ? review.selections.get(fileId) : null;
+  if (!selection) { const empty = document.createElement('p'); empty.className = 'empty-state'; empty.textContent = 'Select a candidate to compare current and proposed metadata.'; container.append(empty); return; }
+  const header = document.createElement('div'); header.className = 'comparison-header';
+  for (const text of ['', 'Field', 'Current', 'Proposed']) { const span = document.createElement('span'); span.textContent = text; header.append(span); }
+  container.append(header);
+  const current = metadataFor(fileId);
+  for (const [field, label, value] of candidateFields(selection.candidate)) {
+    const row = document.createElement('div'); row.className = 'comparison-row';
+    const check = document.createElement('input'); check.type = 'checkbox'; check.checked = selection.fields.has(field); check.setAttribute('aria-label', `Apply ${label}`);
+    check.addEventListener('change', () => check.checked ? selection.fields.add(field) : selection.fields.delete(field));
+    const fieldName = document.createElement('span'); fieldName.textContent = label;
+    const before = document.createElement('span'); before.className = 'current-value'; before.textContent = field === 'artwork' ? `${getRecord(fileId)?.artwork?.length || 0} embedded image(s)` : displayValue(current[field]); before.title = before.textContent;
+    const after = document.createElement('span'); after.textContent = displayValue(value); after.title = after.textContent;
+    row.append(check, fieldName, before, after); container.append(row);
+  }
+}
+
+async function applySelection(fileId, selection) {
+  const review = state.matchReview;
+  for (const [field, _label, value] of candidateFields(selection.candidate)) {
+    if (!selection.fields.has(field) || field === 'artwork') continue;
+    setDraftField(fileId, field, value);
+  }
+  if (selection.fields.has('artwork') && selection.candidate.releaseId) {
+    const cover = await guarded(async () => unwrap(await window.musicApp.match.coverUrl(selection.candidate.releaseId)));
+    if (cover?.url) {
+      const staged = await guarded(async () => unwrap(await window.musicApp.artwork.stageRemote(cover.url)), 'Downloading reviewed Cover Art Archive suggestion…');
+      if (staged && getRecord(fileId)) state.artworkOperations.set(fileId, { mode: 'replace', ...staged });
+    }
+  }
+  const reviewed = await guarded(async () => unwrap(await window.musicApp.metadata.markReviewed(fileId)));
+  if (!reviewed || state.matchReview !== review || !getRecord(fileId)) return false;
+  replaceRecord(reviewed, false, false);
+  review.applied.add(fileId);
+  return true;
+}
+
+async function applyMatch() {
+  if (matchApplying) return;
+  if (lyricsReviewMode) {
+    const candidate = lyricsReviewSelections.get(lyricsReviewActiveId);
+    if (!candidate || !lyricsReviewActiveId) return;
+    applyLyricsCandidate(lyricsReviewActiveId, candidate, { reviewed: true });
+    $('#matchDialog').close(); toast('Reviewed LRCLIB lyrics staged. Preview & Save remains required.'); return;
+  }
+  const review = state.matchReview; const fileId = review?.activeFileId; const selection = review?.selections.get(fileId);
+  if (!fileId || !selection) return;
+  matchApplying = true;
+  renderMatchReview();
+  try {
+    if (!await applySelection(fileId, selection)) return;
+    if (state.settings.enableLyricsLookup) await startLyricsBatch([fileId]);
+    if (state.activeId === fileId) fillEditor(getRecord(fileId));
+    toast('Reviewed metadata applied to this track draft.');
+  } finally {
+    matchApplying = false;
+    renderSummary(); renderMatchReview();
+  }
+}
+
+async function applyReviewedMatches() {
+  if (matchApplying) return;
+  if (lyricsReviewMode) {
+    let applied = 0;
+    for (const fileId of lyricsReviewFileIds()) {
+      const candidate = lyricsReviewSelections.get(fileId); if (!candidate) continue;
+      applyLyricsCandidate(fileId, candidate, { reviewed: true }); applied += 1;
+    }
+    $('#matchDialog').close(); toast(`Applied ${applied} reviewed lyrics match(es) to drafts.`, applied ? 'success' : 'error'); return;
+  }
+  const review = state.matchReview; if (!review?.selections.size) return;
+  matchApplying = true;
+  renderMatchReview();
+  let applied = 0; const reviewedIds = [];
+  try {
+    for (const [fileId, selection] of [...review.selections]) {
+      if (state.matchReview !== review) break;
+      if (await applySelection(fileId, selection)) { applied += 1; reviewedIds.push(fileId); }
+    }
+    if (state.activeId && getRecord(state.activeId)) fillEditor(getRecord(state.activeId));
+    toast(`Applied ${applied} reviewed match(es) to drafts. Preview & Save remains required.`, applied ? 'success' : 'error');
+    if (reviewedIds.length && state.settings.enableLyricsLookup) await startLyricsBatch(reviewedIds);
+  } finally {
+    matchApplying = false;
+    renderSummary(); renderMatchReview();
+  }
+}
+
+async function fingerprintMatch() {
+  const fileId = state.matchReview?.activeFileId || state.activeId;
+  if (!fileId) return;
+  const button = $('#fingerprintMatch');
+  if (button.disabled) return;
+  const label = button.querySelector('.button-label');
+  const originalLabel = label.textContent;
+  button.disabled = true; button.setAttribute('aria-busy', 'true'); label.textContent = 'Matching…';
+  const loading = document.createElement('p'); loading.className = 'empty-state'; loading.textContent = 'Generating fingerprint and querying AcoustID…';
+  $('#candidateList').replaceChildren(loading);
+  try {
+    const result = await guarded(async () => unwrap(await window.musicApp.match.fingerprint(fileId)), 'Generating Chromaprint fingerprint…');
+    if (!result) return;
+    const candidates = result.candidates || [];
+    if (state.matchReview) {
+      const existing = state.matchReview.results.get(fileId) || { fileId, candidates: [], providerErrors: [] };
+      const identities = new Set(existing.candidates.map((item) => `${item.source}:${item.sourceId}`));
+      for (const candidate of candidates) if (!identities.has(`${candidate.source}:${candidate.sourceId}`)) existing.candidates.push(candidate);
+      existing.candidates.sort((left, right) => right.matchScore - left.matchScore);
+      state.matchReview.results.set(fileId, existing);
+      if (existing.candidates.length) state.matchReview.statuses[fileId] = 'matched';
+      renderMatchReview();
+    } else renderCandidates('No fingerprint match found. Your metadata draft is unchanged.');
+    log(candidates.length ? `Fingerprint lookup returned ${candidates.length} recording candidate(s).` : 'No fingerprint match found.');
+  } finally {
+    button.disabled = false; button.removeAttribute('aria-busy'); label.textContent = originalLabel;
+  }
+}
+
+function resetRenamePreview() {
+  currentRenamePreview = null;
+  renamePreviewVersion += 1;
+  $('#applyRename').disabled = true;
+  const hint = document.createElement('p');
+  hint.className = 'rename-empty muted';
+  hint.textContent = 'Generate a preview to see the proposed filenames.';
+  $('#renameList').replaceChildren(hint);
+}
+
+async function generateRename() {
+  const button = $('#generateRename');
+  if (button.disabled || !requireOutputFolder()) return;
+  resetRenamePreview();
+  const version = renamePreviewVersion;
+  button.disabled = true;
+  const preview = await guarded(async () => unwrap(await window.musicApp.rename.preview({ fileIds: [...state.selectedIds], template: $('#renameTemplate').value })), 'Generating rename preview…');
+  button.disabled = false;
+  if (!preview || version !== renamePreviewVersion || !$('#renameDialog').open) return;
+  currentRenamePreview = preview;
+  const list = $('#renameList'); list.replaceChildren();
+  for (const item of preview.entries) {
+    const row = document.createElement('div'); row.className = `rename-row${item.collision ? ' conflict' : ''}`;
+    const from = document.createElement('span'); from.textContent = item.from.split(/[\\/]/).pop();
+    const result = document.createElement('span'); result.className = 'rename-result';
+    const name = document.createElement('span'); name.textContent = item.to.split(/[\\/]/).pop();
+    result.append(name);
+    if (item.collision) {
+      const conflict = document.createElement('strong'); conflict.className = 'rename-conflict'; conflict.textContent = 'Conflict';
+      result.append(conflict);
+    }
+    row.append(from, icon('arrow'), result); list.append(row);
+  }
+  $('#applyRename').disabled = preview.blocked || !preview.entries.some((item) => item.changed);
+}
+
+async function applyRename() {
+  if (!currentRenamePreview || $('#applyRename').disabled) return;
+  const form = $('#renameDialog form');
+  setDialogPending(form, true);
+  const result = await guarded(async () => unwrap(await window.musicApp.rename.apply(currentRenamePreview.previewId)), 'Creating renamed Output copies…');
+  setDialogPending(form, false);
+  resetRenamePreview();
+  if (result) { $('#renameDialog').close(); log(`Created ${result.renamed.length} renamed Output copy/copies.`); toast('Renamed copies created. Sources unchanged.', 'success'); }
+}
+
+function setDialogPending(form, pending) {
+  form.setAttribute('aria-busy', String(pending));
+  for (const control of form.elements) control.disabled = pending;
+}
+
+async function reloadLibrary() {
+  const records = await guarded(async () => unwrap(await window.musicApp.library.list())); if (!records) return;
+  state.records = records.filter((record) => !state.hiddenRecordIds.has(record.fileId));
+  state.selectedIds.clear(); state.activeId = null; state.sort = { ...DEFAULT_SORT }; state.currentPage = 1; state.pageSize = DEFAULT_PAGE_SIZE;
+  $('#metadataForm').hidden = true; $('#editorEmpty').hidden = false; $('#technicalSummary').hidden = true; renderSortHeaders(); renderSummary();
+}
+
+function applyTheme(theme, persist = true) {
+  document.documentElement.dataset.theme = theme; state.settings.theme = theme;
+  const actionLabel = theme === 'light' ? 'Switch to dark mode' : 'Switch to light mode';
+  $('#themeButton').setAttribute('aria-label', actionLabel); $('#themeButton').title = actionLabel;
+  if (persist) guarded(async () => unwrap(await window.musicApp.settings.set({ theme })));
+}
+
+function renderSortHeaders() {
+  for (const header of $$('.sort-header')) {
+    const active = header.dataset.sort === state.sort.column;
+    const direction = active ? state.sort.direction : null;
+    header.setAttribute('aria-sort', direction === 'asc' ? 'ascending' : direction === 'desc' ? 'descending' : 'none');
+    const indicator = header.querySelector('.sort-indicator');
+    if (direction) indicator.replaceChildren(icon(direction === 'asc' ? 'up' : 'down'));
+    else indicator.replaceChildren();
+  }
+}
+
+function resetJobDisplay() {
+  $('#jobBadge').textContent = '(0)'; $('#jobTitle').textContent = 'Ready'; $('#jobProgress').value = 0;
+  $('#jobProgressText').textContent = '0 / 0 tracks'; $('#jobCurrent').textContent = 'No active operation.'; $('#jobTiming').textContent = '';
+  $('#savedLabel').textContent = 'Saved'; $('#skippedLabel').textContent = 'Skipped'; $('#conflictLabel').textContent = 'Conflict';
+  $('#savedCount').textContent = '0'; $('#skippedCount').textContent = '0'; $('#failedCount').textContent = '0'; $('#jobConflictCount').textContent = '0';
+  $('#cancelJob').disabled = true;
+}
+
+function clearLogDisplay() {
+  const empty = document.createElement('p'); empty.className = 'muted'; empty.textContent = 'No activity yet.';
+  $('#logViewport').replaceChildren(empty); logRows = 0;
+}
+
+function resetTransientControls() {
+  $('#globalSearch').value = ''; $('#listFilter').value = '';
+  $$('.chip').forEach((chip) => setPressed(chip, chip.dataset.filter === 'all'));
+  $('#workspaceHeading').textContent = 'Music Library';
+  $$('.tab').forEach((tab) => setPressed(tab, tab.dataset.tab === 'basic'));
+  $$('.tab-page').forEach((page) => page.classList.toggle('selected', page.dataset.page === 'basic'));
+  $$('.activity-tab').forEach((tab) => setPressed(tab, tab.dataset.activity === 'jobs'));
+  $$('.activity-page').forEach((page) => page.classList.toggle('selected', page.dataset.activityPage === 'jobs'));
+  $('#metadataForm').reset(); $('#metadataForm').hidden = true; $('#editorEmpty').hidden = false; $('#technicalSummary').hidden = true;
+  $('#batchPanel').close(); $('#batchArtworkStatus').textContent = 'KEEP (no change)';
+  for (const name of ['Artist', 'Album', 'Genre', 'Date']) {
+    $(`#batch${name}Mode`).value = 'KEEP'; $(`#batch${name}Value`).value = ''; $(`#batch${name}Value`).disabled = true;
+  }
+  $('#cleanupStrings').checked = false; $('#findText').value = ''; $('#replaceText').value = ''; $('#sequentialTracks').checked = false; $('#startTrack').value = '1';
+  $('#editorScroll').scrollTo(0, 0); $('#editorTabs').scrollLeft = 0; table.viewport.scrollTo(0, 0);
+}
+
+function clearSessionDisplay() {
+  for (const record of state.records) state.hiddenRecordIds.add(record.fileId);
+  state.records = []; state.selectedIds.clear(); state.activeId = null; state.drafts.clear(); state.artworkOperations.clear(); state.lyricsById.clear();
+  state.batchArtworkOperation = null; state.search = ''; state.listFilter = ''; state.statusFilter = 'all'; state.sort = { ...DEFAULT_SORT };
+  state.currentPage = 1; state.pageSize = DEFAULT_PAGE_SIZE;
+  state.issues = []; state.currentPreview = null; state.selectedCandidate = null;
+  state.matchReview = null;
+  reportedLyricsResults.clear();
+  queuedLyricsIds.clear();
+  lyricsRequests.clear();
+  lyricsReviewSelections.clear(); lyricsReviewActiveId = null; lyricsReviewMode = false;
+  if (!['queued', 'running'].includes(state.currentJob?.state)) state.currentJob = null;
+  selectedMatch = null; resetRenamePreview(); previewAction = null; previewJobId = null; previewItemStatuses = new Map();
+  resetTransientControls();
+  if (state.currentJob) renderJob(state.currentJob);
+  else resetJobDisplay();
+  clearLogDisplay(); renderIssues(); renderSortHeaders(); renderSummary();
+  toast('Current session display cleared. Files and saved metadata were not changed.');
+}
+
+function requestSessionClear() {
+  if (state.drafts.size || state.artworkOperations.size || state.batchArtworkOperation) {
+    const dialog = $('#clearSessionDialog');
+    dialog.returnValue = '';
+    dialog.showModal();
+  } else clearSessionDisplay();
+}
+
+function setPressed(button, selected) {
+  button.classList.toggle('selected', selected);
+  button.setAttribute('aria-pressed', String(selected));
+}
+
+function openBatchDialog() {
+  const dialog = $('#batchPanel');
+  if (!dialog.open) dialog.showModal();
+}
+
+function setActivityExpanded(expanded) {
+  $('#activityPanel').classList.toggle('collapsed', !expanded);
+  const button = $('#collapseActivity');
+  const label = expanded ? 'Collapse activity panel' : 'Expand activity panel';
+  button.setAttribute('aria-expanded', String(expanded));
+  button.setAttribute('aria-label', label);
+  button.title = label;
+}
+
+function renderWorkerStatus(worker) {
+  const indicator = icon(worker.ready ? 'check' : 'issue');
+  indicator.classList.add(worker.ready ? 'worker-ready' : 'worker-unavailable');
+  const label = document.createElement('span');
+  label.textContent = worker.ready ? 'Metadata worker ready' : 'Metadata worker unavailable';
+  label.title = worker.message || '';
+  $('#workspaceStatus').replaceChildren(indicator, label);
+}
+
+function bindEvents() {
+  $('#importFilesButton').addEventListener('click', () => importSelection('files')); $('#importFolderButton').addEventListener('click', () => importSelection('folder'));
+  $('#clearButton').addEventListener('click', requestSessionClear);
+  $('#clearSessionDialog').addEventListener('close', (event) => {
+    if (event.target.returnValue === 'clear') clearSessionDisplay();
+  });
+  $('#globalSearch').addEventListener('input', (event) => { state.search = event.target.value; goToPage(1); });
+  $('#listFilter').addEventListener('input', (event) => { state.listFilter = event.target.value; goToPage(1); });
+  $('#filterChips').addEventListener('click', (event) => {
+    const chip = event.target.closest('.chip'); if (!chip) return;
+    $$('.chip').forEach((item) => setPressed(item, item === chip));
+    $('#workspaceHeading').textContent = chip.dataset.filter === 'all' ? 'Music Library' : chip.querySelector('.nav-text').textContent;
+    if (setStatusFilter(chip.dataset.filter)) {
+      table.resetSelectionAnchor();
+      $('#metadataForm').hidden = true; $('#editorEmpty').hidden = false; $('#technicalSummary').hidden = true;
+      table.viewport.scrollTop = 0;
+    }
+    renderSummary();
+  });
+  $$('.sort-header').forEach((button) => button.addEventListener('click', (event) => {
+    if (event.target.closest('.column-resizer')) return;
+    const column = button.dataset.sort;
+    state.sort = { column, direction: state.sort.column === column && state.sort.direction === 'asc' ? 'desc' : 'asc' };
+    renderSortHeaders(); goToPage(1);
+  }));
+  $('#selectAll').addEventListener('change', (event) => { pagedRecords().records.forEach((record) => event.target.checked ? state.selectedIds.add(record.fileId) : state.selectedIds.delete(record.fileId)); renderSummary(); });
+  $('#firstPage').addEventListener('click', () => goToPage(1));
+  $('#previousPage').addEventListener('click', () => goToPage(state.currentPage - 1));
+  $('#nextPage').addEventListener('click', () => goToPage(state.currentPage + 1));
+  $('#lastPage').addEventListener('click', () => goToPage(paginationFor().totalPages));
+  $('#pageSize').addEventListener('change', (event) => {
+    const firstVisibleIndex = (state.currentPage - 1) * state.pageSize;
+    state.pageSize = Number(event.target.value);
+    state.currentPage = Math.floor(firstVisibleIndex / state.pageSize) + 1;
+    table.viewport.scrollTop = 0;
+    renderSummary();
+  });
+  $('#themeButton').addEventListener('click', () => applyTheme(state.settings.theme === 'light' ? 'dark' : 'light'));
+  $('#outputFolderButton').addEventListener('click', chooseOutputFolder);
+  $('#settingsButton').addEventListener('click', () => {
+    $('#recursiveSetting').checked = state.settings.recursiveImport; $('#acoustIdKey').value = ''; $('#discogsToken').value = ''; $('#fpcalcPath').value = state.settings.fpcalcPath || '';
+    for (const name of ['enableLyricsLookup', 'preferSyncedLyrics', 'preserveExistingLyrics', 'exportLrcSidecar', 'requireLyricsReview']) $(`#${name}`).checked = state.settings[name] !== false;
+    $('#settingsDialog').showModal();
+  });
+  $('#saveSettings').addEventListener('click', saveSettings); $('#saveButton').addEventListener('click', () => previewSave());
+  $('#artworkButton').addEventListener('click', () => state.selectedIds.size > 1 ? stageBatchArtwork() : stageArtwork()); $('#replaceArtwork').addEventListener('click', stageArtwork); $('#removeArtwork').addEventListener('click', removeArtwork);
+  $('#batchButton').addEventListener('click', openBatchDialog);
+  $('#navBatch').addEventListener('click', openBatchDialog);
+  for (const [navigation, action] of [
+    ['navMatch', 'matchButton'], ['navRename', 'renameButton'], ['navArtwork', 'artworkButton']
+  ]) $(`#${navigation}`).addEventListener('click', () => $(`#${action}`).click());
+  ['Artist', 'Album', 'Genre', 'Date'].forEach((name) => $(`#batch${name}Mode`).addEventListener('change', (event) => { const input = $(`#batch${name}Value`); input.disabled = event.target.value !== 'REPLACE'; input.placeholder = event.target.value === 'CLEAR' ? '(will clear field)' : ''; }));
+  $('#batchArtworkReplace').addEventListener('click', stageBatchArtwork); $('#batchArtworkRemove').addEventListener('click', removeBatchArtwork);
+  $('#previewBatch').addEventListener('click', () => previewSave(true)); $('#confirmSave').addEventListener('click', confirmPreview);
+  $('#cancelJob').addEventListener('click', async () => { if (state.currentJob) await guarded(async () => unwrap(await window.musicApp.jobs.cancel(state.currentJob.id))); });
+  $('#matchButton').addEventListener('click', openMatchReview); $('#searchMatches').addEventListener('click', searchMatches); $('#fingerprintMatch').addEventListener('click', fingerprintMatch); $('#applyMatch').addEventListener('click', applyMatch); $('#applyReviewedMatches').addEventListener('click', applyReviewedMatches);
+  $('#searchLyrics').addEventListener('click', () => searchLyrics());
+  $('#reviewLyrics').addEventListener('click', openLyricsReview);
+  $('#keepExistingLyrics').addEventListener('click', () => {
+    if (!state.activeId) return; const record = getRecord(state.activeId);
+    setDraftField(state.activeId, 'lyrics', record.metadata?.lyrics || ''); setDraftField(state.activeId, 'syncedLyrics', record.metadata?.syncedLyrics || '');
+    const info = lyricsInfo(state.activeId); info.status = 'found'; info.source = 'Embedded'; info.reason = 'Existing embedded lyrics will be kept.'; info.reviewing = false;
+    fillEditor(record); toast('Existing embedded lyrics kept.');
+  });
+  $('#clearLyrics').addEventListener('click', async () => {
+    const fileId = state.activeId;
+    if (!fileId) return;
+    const metadata = metadataFor(fileId);
+    if (metadata.lyrics || metadata.syncedLyrics) {
+      const dialog = $('#clearLyricsDialog');
+      dialog.returnValue = '';
+      dialog.showModal();
+      await new Promise((resolve) => dialog.addEventListener('close', resolve, { once: true }));
+      if (dialog.returnValue !== 'clear' || state.activeId !== fileId) return;
+    }
+    setDraftField(fileId, 'lyrics', ''); setDraftField(fileId, 'syncedLyrics', '');
+    const info = lyricsInfo(fileId); info.status = 'found'; info.source = 'Manual'; info.reason = 'Lyrics removal is staged for the Output copy.'; info.reviewing = false;
+    fillEditor(getRecord(fileId));
+  });
+  $$('.lyrics-kind').forEach((button) => button.addEventListener('click', () => selectLyricsKind(button.dataset.lyricsKind)));
+  $('.lyrics-kind-tabs').addEventListener('keydown', (event) => {
+    const buttons = $$('.lyrics-kind');
+    if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) return;
+    const index = event.key === 'Home' ? 0 : event.key === 'End' ? buttons.length - 1 : 1 - buttons.indexOf(event.target);
+    if (!buttons[index]) return;
+    event.preventDefault();
+    buttons[index].focus();
+    selectLyricsKind(buttons[index].dataset.lyricsKind);
+  });
+  $$('.match-sort').forEach((button) => button.addEventListener('click', () => {
+    if (lyricsReviewMode) { renderLyricsMatchReview(); return; }
+    const column = button.dataset.matchSort;
+    matchSort = { column, direction: matchSort.column === column && matchSort.direction === 'desc' ? 'asc' : 'desc' };
+    for (const item of $$('.match-sort')) {
+      const active = item.dataset.matchSort === column;
+      const indicator = item.querySelector('.sort-indicator');
+      if (active) indicator.replaceChildren(icon(matchSort.direction === 'asc' ? 'up' : 'down'));
+      else indicator.replaceChildren();
+      item.setAttribute('aria-sort', active ? matchSort.direction === 'asc' ? 'ascending' : 'descending' : 'none');
+    }
+    renderCandidates();
+  }));
+  $('#matchDialog').addEventListener('close', () => {
+    if (!lyricsReviewMode && state.matchReview?.job && ['queued', 'running'].includes(state.matchReview.job.state)) log('Metadata Match Review closed; Auto Match continues in Jobs and can be cancelled there.');
+    if (lyricsReviewMode) { setMatchDialogMode('metadata'); if (state.matchReview) renderMatchReview(); }
+  });
+  $('#renameButton').addEventListener('click', () => { resetRenamePreview(); $('#renameDialog').showModal(); });
+  $('#renameTemplate').addEventListener('input', resetRenamePreview);
+  $('#generateRename').addEventListener('click', generateRename);
+  $('#applyRename').addEventListener('click', applyRename);
+  for (const dialog of [$('#renameDialog'), $('#settingsDialog')]) {
+    dialog.addEventListener('cancel', (event) => {
+      if (dialog.querySelector('form').getAttribute('aria-busy') === 'true') event.preventDefault();
+    });
+  }
+  $('#revealButton').addEventListener('click', () => state.activeId && guarded(async () => unwrap(await window.musicApp.system.openPath(state.activeId))));
+  $('#copyTechnicalFromTab').addEventListener('click', () => $('#copyTechnical').click());
+  $('#copyTechnical').addEventListener('click', async () => { try { await window.musicApp.system.copyText(`${$('#technicalLine').textContent}\n${$('#fileLine').textContent}`); toast('Technical information copied.'); } catch { toast('Clipboard access is unavailable.', 'error'); } });
+  $('#clearLogs').addEventListener('click', () => { clearLogDisplay(); toast('Activity log cleared.'); });
+  $('#collapseActivity').addEventListener('click', () => setActivityExpanded($('#activityPanel').classList.contains('collapsed')));
+  $$('.activity-tab').forEach((button) => button.addEventListener('click', () => {
+    setActivityExpanded(true);
+    $$('.activity-tab').forEach((item) => setPressed(item, item === button));
+    $$('.activity-page').forEach((page) => page.classList.toggle('selected', page.dataset.activityPage === button.dataset.activity));
+  }));
+  $$('.tab').forEach((button) => button.addEventListener('click', () => {
+    $$('.tab').forEach((item) => setPressed(item, item === button));
+    $$('.tab-page').forEach((page) => page.classList.toggle('selected', page.dataset.page === button.dataset.tab));
+    $('#editorScroll').scrollTo(0, 0);
+  }));
+  $('#metadataForm').addEventListener('input', (event) => {
+    const input = event.target.closest('[name]'); if (!input || !state.activeId) return;
+    const field = input.dataset.mirror || input.name.replace(/_copy$/, ''); setDraftField(state.activeId, field, fromField(field, input.value));
+    for (const mirror of $$(`[data-mirror="${field}"], [name="${field}"]`)) if (mirror !== input) mirror.value = input.value;
+    if (field === 'lyrics' || field === 'syncedLyrics') {
+      const info = lyricsInfo(state.activeId); info.source = 'Manual'; info.status = 'found'; info.reason = 'Manually edited; pending Preview & Save.';
+      renderLyrics(getRecord(state.activeId));
+    }
+    renderSummary(state.activeId);
+  });
+}
+
+async function saveSettings() {
+  const form = $('#settingsDialog form');
+  if ($('#saveSettings').disabled) return;
+  const patch = { recursiveImport: $('#recursiveSetting').checked, fpcalcPath: $('#fpcalcPath').value };
+  for (const name of ['enableLyricsLookup', 'preferSyncedLyrics', 'preserveExistingLyrics', 'exportLrcSidecar', 'requireLyricsReview']) patch[name] = $(`#${name}`).checked;
+  if ($('#acoustIdKey').value) patch.acoustIdApiKey = $('#acoustIdKey').value;
+  if ($('#discogsToken').value) patch.discogsToken = $('#discogsToken').value;
+  setDialogPending(form, true);
+  const settings = await guarded(async () => unwrap(await window.musicApp.settings.set(patch)));
+  setDialogPending(form, false);
+  if (!settings) { $('#saveSettings').focus(); return; }
+  state.settings = { ...state.settings, ...settings };
+  $('#settingsDialog').close();
+  const record = getRecord(state.activeId);
+  if (record) renderLyrics(record);
+  toast('Settings saved.', 'success');
+}
+
+async function initialize() {
+  bindEvents();
+  for (const marker of $$('.status-dot')) marker.append(icon('dot'));
+  renderSortHeaders(); renderIssues(); renderOutputFolder();
+  const status = await guarded(async () => unwrap(await window.musicApp.app.status()));
+  if (status) { state.settings = status.settings; state.outputFolder = status.outputFolder || ''; renderOutputFolder(); applyTheme(status.settings.theme, false); renderWorkerStatus(status.worker); if (!status.worker.ready && status.worker.code) issue(status.worker.message, status.worker.code); else log(status.worker.message); }
+  else renderWorkerStatus({ ready: false });
+  await reloadLibrary();
+  window.musicApp.jobs.onProgress(updateJob);
+  window.musicApp.library.onRecordUpdated((update) => {
+    const record = update?.record || update;
+    if (!record?.fileId) return;
+    replaceRecord(record, update?.record ? update.clearDraft === true : true, false);
+    if (!recordMatchesStatusFilter(record, state.statusFilter, isDirty(record.fileId))) {
+      state.selectedIds.delete(record.fileId);
+      if (state.activeId === record.fileId) {
+        state.activeId = null;
+        $('#metadataForm').hidden = true; $('#editorEmpty').hidden = false; $('#technicalSummary').hidden = true;
+      }
+    }
+    renderSummary();
+    if (state.activeId === record.fileId && getRecord(record.fileId)) fillEditor(record);
+  });
+  window.musicApp.library.onRefresh(reloadLibrary);
+  window.musicApp.events.onWorkerStatus((workerStatus) => { renderWorkerStatus(workerStatus); if (workerStatus.ready) log(workerStatus.message); else issue(workerStatus.message, workerStatus.code || 'WORKER_UNAVAILABLE'); });
+  window.musicApp.events.onWorkerEvent((event) => { if (event.event === 'scan-progress' && controlsLocked && !activeJobs.size) { $('#jobTitle').textContent = 'Scanning library…'; $('#jobProgress').value = event.total ? event.processed / event.total * 100 : 0; $('#jobProgressText').textContent = `${event.processed} / ${event.total} tracks`; $('#jobCurrent').textContent = event.path; } });
+  window.musicApp.events.onDiagnostic((entry) => { if (entry.message) log(entry.message); });
+}
+
+initialize();

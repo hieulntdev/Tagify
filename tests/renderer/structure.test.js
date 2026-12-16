@@ -1,0 +1,223 @@
+'use strict';
+
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+
+const root = path.resolve(__dirname, '../..');
+
+test('renderer contains the mockup-driven structural regions', () => {
+  const html = fs.readFileSync(path.join(root, 'src/renderer/index.html'), 'utf8');
+  for (const id of ['importFilesButton', 'clearButton', 'outputFolderButton', 'outputFolderPath', 'filterChips', 'tableViewport', 'editorPanel', 'batchPanel', 'activityPanel', 'previewDialog']) {
+    assert.match(html, new RegExp(`id="${id}"`));
+  }
+});
+
+test('Lyrics is the fifth metadata tab and exposes in-panel Plain/Synced editing', () => {
+  const html = fs.readFileSync(path.join(root, 'src/renderer/index.html'), 'utf8');
+  const main = fs.readFileSync(path.join(root, 'src/renderer/components/app.js'), 'utf8');
+  const css = fs.readFileSync(path.join(root, 'src/renderer/styles/components.css'), 'utf8');
+  const tabs = [...html.matchAll(/<button class="tab(?: selected)?" data-tab="([^"]+)"/gu)].map((match) => match[1]);
+  assert.deepEqual(tabs, ['basic', 'album', 'extended', 'artwork', 'lyrics', 'technical']);
+  assert.match(html, /data-page="lyrics"/u);
+  assert.match(html, /name="lyrics"[^>]*id="plainLyrics"/u);
+  assert.match(html, /name="syncedLyrics"[^>]*id="syncedLyrics"/u);
+  assert.match(main, /lyricsById/u);
+  assert.match(main, /window\.musicApp\.lyrics\.startBatch/u);
+  assert.match(css, /\.lyrics-editor textarea[^}]*overflow: auto/u);
+});
+
+test('output folder is session state and is never restored from persistent settings', () => {
+  const main = fs.readFileSync(path.join(root, 'src/main/index.js'), 'utf8');
+  const state = fs.readFileSync(path.join(root, 'src/renderer/state/app-state.js'), 'utf8');
+  const app = fs.readFileSync(path.join(root, 'src/renderer/components/app.js'), 'utf8');
+  assert.match(main, /const outputFolderSession = new OutputFolderSession\(\)/);
+  assert.match(main, /outputFolder:\s*outputFolderSession\.current/);
+  assert.match(main, /const \{ outputFolder: _legacyOutputFolder, \.\.\.persisted \}/);
+  assert.doesNotMatch(main, /writeSettings\(\{ outputFolder/);
+  assert.match(state, /outputFolder:\s*''/);
+  assert.match(app, /state\.outputFolder = status\.outputFolder \|\| ''/);
+  assert.doesNotMatch(app, /state\.settings\.outputFolder/);
+});
+
+test('all visible metadata columns expose real sorting controls and indicators', () => {
+  const html = fs.readFileSync(path.join(root, 'src/renderer/index.html'), 'utf8');
+  const app = fs.readFileSync(path.join(root, 'src/renderer/components/app.js'), 'utf8');
+  for (const column of ['filename', 'title', 'artist', 'album', 'date', 'genre', 'trackNumber', 'durationSeconds']) {
+    assert.match(html, new RegExp(`class="cell [^"]*sort-header[^"]*" data-sort="${column}"`));
+  }
+  assert.match(html, /class="sort-indicator"/);
+  assert.match(app, /direction:\s*state\.sort\.column === column/);
+  assert.match(app, /renderSortHeaders\(\)/);
+});
+
+test('main grid exposes ID, Filename, and pagination controls in the requested order', () => {
+  const html = fs.readFileSync(path.join(root, 'src/renderer/index.html'), 'utf8');
+  const table = fs.readFileSync(path.join(root, 'src/renderer/components/music-table.js'), 'utf8');
+  assert.match(html, /id="selectAll"[\s\S]*>ID<\/div>[\s\S]*data-sort="filename"[\s\S]*data-sort="title"/);
+  for (const id of ['paginationSummary', 'firstPage', 'previousPage', 'paginationPage', 'nextPage', 'lastPage', 'pageSize']) {
+    assert.match(html, new RegExp(`id="${id}"`));
+  }
+  assert.match(table, /this\.recordOffset \+ index \+ 1/);
+  assert.match(table, /filenameFor\(record\)/);
+});
+
+test('grid overflow, expanded activity, theme glyphs, and session clear have regression coverage', () => {
+  const html = fs.readFileSync(path.join(root, 'src/renderer/index.html'), 'utf8');
+  const layout = fs.readFileSync(path.join(root, 'src/renderer/styles/layout.css'), 'utf8');
+  const components = fs.readFileSync(path.join(root, 'src/renderer/styles/components.css'), 'utf8');
+  const table = fs.readFileSync(path.join(root, 'src/renderer/components/music-table.js'), 'utf8');
+  const app = fs.readFileSync(path.join(root, 'src/renderer/components/app.js'), 'utf8');
+  assert.match(layout, /\.activity-panel\s*\{\s*height:\s*var\(--activity-height\)/);
+  assert.match(layout, /\.activity-panel\.collapsed \.activity-content\s*\{\s*display:\s*none/);
+  assert.match(components, /min-width:\s*var\(--table-content-width/);
+  assert.match(table, /updateContentWidth\(\)/);
+  assert.match(html, /class="theme-icon moon-icon"/);
+  assert.match(html, /class="theme-icon sun-icon"/);
+  assert.match(components, /data-theme="dark"[^}]*\.sun-icon/);
+  assert.match(app, /function clearSessionDisplay\(\)/);
+  assert.match(app, /state\.hiddenRecordIds\.add/);
+});
+
+test('removed controls and the spacer column are absent', () => {
+  const html = fs.readFileSync(path.join(root, 'src/renderer/index.html'), 'utf8');
+  const table = fs.readFileSync(path.join(root, 'src/renderer/components/music-table.js'), 'utf8');
+  for (const id of ['librarySummary', 'standardDensity', 'compactDensity', 'sortSelect']) {
+    assert.doesNotMatch(html, new RegExp(`id="${id}"`));
+  }
+  assert.doesNotMatch(html, /class="brand-group"/);
+  assert.doesNotMatch(html, /class="sort-control"/);
+  assert.doesNotMatch(html, /class="cell status-cell"/);
+  assert.doesNotMatch(table, /statusCell/);
+});
+
+test('metadata columns expose persistent resize handles', () => {
+  const html = fs.readFileSync(path.join(root, 'src/renderer/index.html'), 'utf8');
+  const table = fs.readFileSync(path.join(root, 'src/renderer/components/music-table.js'), 'utf8');
+  const css = fs.readFileSync(path.join(root, 'src/renderer/styles/components.css'), 'utf8');
+  for (const column of ['filename', 'title', 'artist', 'album', 'year', 'genre', 'track', 'duration', 'completed']) {
+    assert.match(html, new RegExp(`class="column-resizer" data-column="${column}"`));
+    assert.match(table, new RegExp(`key:\\s*'${column}'[^}]*minWidth:\\s*\\d+[^}]*resizable:\\s*true`));
+    assert.match(css, new RegExp(`--column-${column}`));
+  }
+  assert.match(table, /setPointerCapture/);
+  assert.match(table, /localStorage\.setItem\(COLUMN_WIDTHS_KEY/);
+});
+
+test('Done filter, Completed column, and scalable per-file save preview are present', () => {
+  const html = fs.readFileSync(path.join(root, 'src/renderer/index.html'), 'utf8');
+  const app = fs.readFileSync(path.join(root, 'src/renderer/components/app.js'), 'utf8');
+  const css = fs.readFileSync(path.join(root, 'src/renderer/styles/components.css'), 'utf8');
+  assert.match(html, /data-filter="done"[\s\S]*id="doneCount"/);
+  assert.match(html, /data-sort="completed"[\s\S]*data-column="completed"/);
+  assert.match(html, /class="modal preview-modal"/);
+  assert.match(app, /preview\.entries[\s\S]*preview-file[\s\S]*dataset\.previewStatus/);
+  assert.match(app, /MAX_BATCH_SAVE_TRACKS\s*=\s*50/);
+  assert.match(css, /\.preview-list\s*\{[^}]*min-height:\s*0[^}]*overflow:\s*auto/s);
+  assert.match(css, /\.preview-modal\s*\{[^}]*100vh/s);
+});
+
+test('compact tokens and editor scroll ownership are explicit', () => {
+  const tokens = fs.readFileSync(path.join(root, 'src/renderer/styles/tokens.css'), 'utf8');
+  const layout = fs.readFileSync(path.join(root, 'src/renderer/styles/layout.css'), 'utf8');
+  assert.match(tokens, /--height-control:\s*34px/);
+  assert.match(tokens, /--height-table-row:\s*32px/);
+  assert.match(tokens, /--height-track-row:\s*46px/);
+  assert.match(layout, /\.editor-scroll\s*\{[^}]*flex:\s*1 1 0[^}]*min-height:\s*0[^}]*overflow:\s*auto/s);
+  assert.match(layout, /#metadataForm\s*\{[^}]*flex:\s*0 0 auto[^}]*min-height:\s*min-content/s);
+  assert.match(layout, /\.result-counters\s*\{[^}]*repeat\(4,\s*minmax\(60px,\s*1fr\)\)/s);
+});
+
+test('responsive stylesheet defines minimum and narrow desktop behavior', () => {
+  const css = fs.readFileSync(path.join(root, 'src/renderer/styles/layout.css'), 'utf8');
+  const { app: { windows: [window] } } = require('../../src-tauri/tauri.conf.json');
+  assert.equal(window.minWidth, 900);
+  assert.equal(window.minHeight, 650);
+  assert.match(css, /\.app-body\s*\{[^}]*grid-template-columns:\s*var\(--sidebar-width\) minmax\(0, 1fr\)/);
+  assert.match(css, /@media \(max-width: 1040px\)/);
+  assert.match(css, /@media \(max-height: 700px\)/);
+});
+
+test('shell icons are local and Batch Edit is mounted in a native dialog', () => {
+  const html = fs.readFileSync(path.join(root, 'src/renderer/index.html'), 'utf8');
+  const icons = fs.readFileSync(path.join(root, 'src/renderer/components/icons.js'), 'utf8');
+  assert.match(html, /<dialog id="batchPanel"[^>]*>[\s\S]*id="previewBatch"/);
+  assert.match(html, /<nav class="sidebar"[^>]*>[\s\S]*id="filterChips"/);
+  assert.doesNotMatch(html, /(?:href|src)="https?:\/\/|<svg\b/);
+  assert.match(icons, /MIT License/);
+  for (const [, name] of html.matchAll(/data-icon="(\w+)"/g)) {
+    assert.match(icons, new RegExp(`^  ${name}: '<`, 'm'));
+  }
+});
+
+test('fingerprint matching exposes configuration and prevents duplicate requests', () => {
+  const html = fs.readFileSync(path.join(root, 'src/renderer/index.html'), 'utf8');
+  const app = fs.readFileSync(path.join(root, 'src/renderer/components/app.js'), 'utf8');
+  assert.match(html, /id="fpcalcPath"/);
+  assert.match(html, /brew install chromaprint/);
+  assert.match(app, /button\.disabled = true/);
+  assert.match(app, /button\.disabled = false/);
+  assert.match(app, /No fingerprint match found/);
+});
+
+test('batch metadata review names providers and places Source immediately after Score', () => {
+  const html = fs.readFileSync(path.join(root, 'src/renderer/index.html'), 'utf8');
+  const app = fs.readFileSync(path.join(root, 'src/renderer/components/app.js'), 'utf8');
+  assert.match(html, /<h2[^>]*>Metadata Match Review<\/h2>/);
+  assert.doesNotMatch(html, /<h2>MusicBrainz Match Review<\/h2>/);
+  assert.match(html, /data-match-sort="matchScore"[\s\S]*data-match-sort="source"/);
+  assert.match(html, /id="matchTrackList"/);
+  assert.match(html, /id="applyReviewedMatches"/);
+  assert.match(app, /MAX_AUTO_MATCH_TRACKS\s*=\s*50/);
+  assert.match(app, /Processed \$\{job\?\.processed \|\| 0\} \/ \$\{job\?\.total \|\| review\.fileIds\.length\}/);
+});
+
+test('Auto Match status is synchronized into library records without clearing unsaved drafts', () => {
+  const main = fs.readFileSync(path.join(root, 'src/main/index.js'), 'utf8');
+  const app = fs.readFileSync(path.join(root, 'src/renderer/components/app.js'), 'utf8');
+  assert.match(main, /classifyMatchResult\(result\)[\s\S]*updateRecordStatus\(record\.fileId,[\s\S]*matchStatus/);
+  assert.match(main, /send\('library:record-updated', \{ record: publicRecord\(record, false\), clearDraft \}\)/);
+  assert.match(app, /replaceRecord\(record, update\?\.record \? update\.clearDraft === true : true, false\)/);
+});
+
+test('checked rows stay independent from the active row and drive per-file batch snapshots', () => {
+  const app = fs.readFileSync(path.join(root, 'src/renderer/components/app.js'), 'utf8');
+  const table = fs.readFileSync(path.join(root, 'src/renderer/components/music-table.js'), 'utf8');
+  const main = fs.readFileSync(path.join(root, 'src/main/index.js'), 'utf8');
+  assert.doesNotMatch(table, /state\.selectedIds\.clear\(\); state\.selectedIds\.add\(record\.fileId\)/);
+  assert.doesNotMatch(table, /if \(selected\) state\.activeId = fileId/);
+  assert.match(app, /items: batchSnapshot\(fileIds\)/);
+  assert.match(app, /targets\.mode === 'batch'/);
+  assert.match(main, /buildBatchPatch\(record, snapshot\.patch/);
+  assert.match(main, /jobs\.hasActiveType\('batch-save'\)/);
+});
+
+test('metadata candidate selection has a dedicated bounded grid column', () => {
+  const html = fs.readFileSync(path.join(root, 'src/renderer/index.html'), 'utf8');
+  const app = fs.readFileSync(path.join(root, 'src/renderer/components/app.js'), 'utf8');
+  const css = fs.readFileSync(path.join(root, 'src/renderer/styles/components.css'), 'utf8');
+  assert.match(html, /class="candidate-select-header"[^>]*aria-label="Select candidate"/);
+  assert.match(app, /selectionCell\.className = 'candidate-select'/);
+  assert.match(app, /selectionCell\.append\(radio\)/);
+  assert.match(css, /\.candidate-header, \.candidate\s*\{[^}]*grid-template-columns:\s*40px/s);
+  assert.match(css, /input:not\(\[type="checkbox"\]\):not\(\[type="radio"\]\):not\(\[type="search"\]\)/);
+  assert.match(css, /input\[type="checkbox"\], input\[type="radio"\]\s*\{[^}]*width:\s*var\(--size-checkbox\)[^}]*height:\s*var\(--size-checkbox\)/s);
+  assert.doesNotMatch(css, /\.candidate\s*>\s*input\s*\{[^}]*position:\s*absolute/s);
+});
+
+test('Tauri close uses centralized graceful shutdown before quitting', () => {
+  const host = fs.readFileSync(path.join(root, 'src-tauri/src/main.rs'), 'utf8');
+  const transport = fs.readFileSync(path.join(root, 'src-tauri/src/backend.rs'), 'utf8');
+  const main = fs.readFileSync(path.join(root, 'src/main/index.js'), 'utf8');
+  const bridge = fs.readFileSync(path.join(root, 'src/main/workers/python-bridge.js'), 'utf8');
+  assert.match(host, /WindowEvent::CloseRequested[\s\S]*api.prevent_close\(\)[\s\S]*begin_shutdown\(/);
+  assert.match(host, /RunEvent::ExitRequested[\s\S]*api.prevent_exit\(\)[\s\S]*begin_shutdown\(/);
+  assert.match(transport, /pub fn shutdown[\s\S]*self.transport.close\(\)[\s\S]*child.try_wait\(\)/);
+  assert.match(main, /lines.once\('close', \(\) => requestShutdown\(\)\)/);
+  assert.match(main, /jobs\.cancelAll\(\)/);
+  assert.match(main, /worker\.stop\(\{ gracefulTimeout:/);
+  assert.doesNotMatch(main, /process\.exit\(/);
+  assert.match(bridge, /signalProcessTree\(child, 'SIGTERM'\)/);
+  assert.match(bridge, /signalProcessTree\(child, 'SIGKILL'\)/);
+});
