@@ -1,5 +1,17 @@
 # Changelog
 
+## [1.0.1]
+
+### Added
+
+- Added a workspace command palette and keyboard-accessible track actions for inspecting, selecting, and revealing files.
+
+### Changed
+
+- Reworked the Track Desk with a sortable status column, a collapsible metadata inspector, and a collapsible activity panel.
+- Grouped settings into tabs and made the Output Folder easier to choose from the workspace, settings, and rename preview.
+- Expanded desktop layout checks for keyboard interactions, dialogs, and compact window sizes.
+
 ## [1.0.0]
 
 ### Added

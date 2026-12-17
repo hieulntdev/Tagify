@@ -2,7 +2,7 @@
 
 A local-first Tauri v2 desktop utility for reviewing and editing audio metadata. It uses the system WebView, an HTML/CSS/JavaScript frontend, and a Python/Mutagen worker. MusicBrainz, iTunes, Deezer, optional Discogs, and AcoustID fingerprint results are suggestion sources only. Changes reach audio files only through the explicit Preview & Save flow.
 
-Tagify 1.0.0 targets macOS 13.5 or later on Apple Silicon and Intel, and Windows x64 with WebView2.
+Tagify 1.0.1 targets macOS 13.5 or later on Apple Silicon and Intel, and Windows x64 with WebView2.
 
 - `src/renderer` contains the UI and browser state.
 - `src/tauri/bridge.js` connects `window.musicApp` to Tauri commands and events.
@@ -101,6 +101,8 @@ npm run build -- --bundles app,dmg --config src-tauri/tauri.macos.release.conf.j
 ```
 
 Place verified release packages in `build/release/<os>/<arch>/<version>/` with their original names. Verify the app and both sidecars on the target architecture, run the packaged backend test, and launch with a separate test profile before replacing an existing package of the same version. [Build and cleanup rules](AGENTS.md)
+
+The native desktop workflow accepts the manual `release` option to use the macOS release configuration and verify the Windows installers on their native runner. The macOS runner needs a Developer ID Application identity for the bundled worker to pass verification.
 
 For installation, open the DMG on macOS and drag the app to Applications. On Windows x64, run the NSIS `-setup.exe` or the WiX `.msi` installer.
 

@@ -52,10 +52,10 @@ test('all visible metadata columns expose real sorting controls and indicators',
   assert.match(app, /renderSortHeaders\(\)/);
 });
 
-test('main grid exposes ID, Filename, and pagination controls in the requested order', () => {
+test('main grid exposes Track Desk columns in order and preserves pagination', () => {
   const html = fs.readFileSync(path.join(root, 'src/renderer/index.html'), 'utf8');
   const table = fs.readFileSync(path.join(root, 'src/renderer/components/music-table.js'), 'utf8');
-  assert.match(html, /id="selectAll"[\s\S]*>ID<\/div>[\s\S]*data-sort="filename"[\s\S]*data-sort="title"/);
+  assert.match(html, /id="selectAll"[\s\S]*>ID<\/div>[\s\S]*data-sort="title"[\s\S]*data-sort="status"[\s\S]*data-sort="filename"[\s\S]*data-sort="completed"/);
   for (const id of ['paginationSummary', 'firstPage', 'previousPage', 'paginationPage', 'nextPage', 'lastPage', 'pageSize']) {
     assert.match(html, new RegExp(`id="${id}"`));
   }
@@ -69,8 +69,8 @@ test('grid overflow, expanded activity, theme glyphs, and session clear have reg
   const components = fs.readFileSync(path.join(root, 'src/renderer/styles/components.css'), 'utf8');
   const table = fs.readFileSync(path.join(root, 'src/renderer/components/music-table.js'), 'utf8');
   const app = fs.readFileSync(path.join(root, 'src/renderer/components/app.js'), 'utf8');
-  assert.match(layout, /\.activity-panel\s*\{\s*height:\s*var\(--activity-height\)/);
-  assert.match(layout, /\.activity-panel\.collapsed \.activity-content\s*\{\s*display:\s*none/);
+  assert.match(layout, /\.activity-panel\s*\{[^}]*height:\s*var\(--activity-height\)/);
+  assert.match(app, /function setActivityExpanded[\s\S]*activityPanel.*\.hidden = !expanded/);
   assert.match(components, /min-width:\s*var\(--table-content-width/);
   assert.match(table, /updateContentWidth\(\)/);
   assert.match(html, /class="theme-icon moon-icon"/);
@@ -88,15 +88,14 @@ test('removed controls and the spacer column are absent', () => {
   }
   assert.doesNotMatch(html, /class="brand-group"/);
   assert.doesNotMatch(html, /class="sort-control"/);
-  assert.doesNotMatch(html, /class="cell status-cell"/);
-  assert.doesNotMatch(table, /statusCell/);
+  assert.doesNotMatch(table, /spacer-cell/);
 });
 
 test('metadata columns expose persistent resize handles', () => {
   const html = fs.readFileSync(path.join(root, 'src/renderer/index.html'), 'utf8');
   const table = fs.readFileSync(path.join(root, 'src/renderer/components/music-table.js'), 'utf8');
   const css = fs.readFileSync(path.join(root, 'src/renderer/styles/components.css'), 'utf8');
-  for (const column of ['filename', 'title', 'artist', 'album', 'year', 'genre', 'track', 'duration', 'completed']) {
+  for (const column of ['filename', 'title', 'artist', 'album', 'status', 'year', 'genre', 'track', 'duration', 'completed']) {
     assert.match(html, new RegExp(`class="column-resizer" data-column="${column}"`));
     assert.match(table, new RegExp(`key:\\s*'${column}'[^}]*minWidth:\\s*\\d+[^}]*resizable:\\s*true`));
     assert.match(css, new RegExp(`--column-${column}`));
@@ -121,9 +120,9 @@ test('Done filter, Completed column, and scalable per-file save preview are pres
 test('compact tokens and editor scroll ownership are explicit', () => {
   const tokens = fs.readFileSync(path.join(root, 'src/renderer/styles/tokens.css'), 'utf8');
   const layout = fs.readFileSync(path.join(root, 'src/renderer/styles/layout.css'), 'utf8');
-  assert.match(tokens, /--height-control:\s*34px/);
+  assert.match(tokens, /--height-control:\s*32px/);
   assert.match(tokens, /--height-table-row:\s*32px/);
-  assert.match(tokens, /--height-track-row:\s*46px/);
+  assert.match(tokens, /--height-track-row:\s*34px/);
   assert.match(layout, /\.editor-scroll\s*\{[^}]*flex:\s*1 1 0[^}]*min-height:\s*0[^}]*overflow:\s*auto/s);
   assert.match(layout, /#metadataForm\s*\{[^}]*flex:\s*0 0 auto[^}]*min-height:\s*min-content/s);
   assert.match(layout, /\.result-counters\s*\{[^}]*repeat\(4,\s*minmax\(60px,\s*1fr\)\)/s);
@@ -134,8 +133,8 @@ test('responsive stylesheet defines minimum and narrow desktop behavior', () => 
   const { app: { windows: [window] } } = require('../../src-tauri/tauri.conf.json');
   assert.equal(window.minWidth, 900);
   assert.equal(window.minHeight, 650);
-  assert.match(css, /\.app-body\s*\{[^}]*grid-template-columns:\s*var\(--sidebar-width\) minmax\(0, 1fr\)/);
-  assert.match(css, /@media \(max-width: 1040px\)/);
+  assert.match(css, /\.app-body\s*\{[^}]*display:\s*flex[^}]*flex-direction:\s*column/);
+  assert.match(css, /@media \(max-width: 960px\)/);
   assert.match(css, /@media \(max-height: 700px\)/);
 });
 
@@ -143,7 +142,7 @@ test('shell icons are local and Batch Edit is mounted in a native dialog', () =>
   const html = fs.readFileSync(path.join(root, 'src/renderer/index.html'), 'utf8');
   const icons = fs.readFileSync(path.join(root, 'src/renderer/components/icons.js'), 'utf8');
   assert.match(html, /<dialog id="batchPanel"[^>]*>[\s\S]*id="previewBatch"/);
-  assert.match(html, /<nav class="sidebar"[^>]*>[\s\S]*id="filterChips"/);
+  assert.match(html, /class="library-tools"[\s\S]*id="filterChips"[\s\S]*id="tableViewport"[\s\S]*id="editorPanel"/);
   assert.doesNotMatch(html, /(?:href|src)="https?:\/\/|<svg\b/);
   assert.match(icons, /MIT License/);
   for (const [, name] of html.matchAll(/data-icon="(\w+)"/g)) {

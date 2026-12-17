@@ -8,7 +8,7 @@ const $ = (selector) => document.querySelector(selector);
 const $$ = (selector) => [...document.querySelectorAll(selector)];
 for (const placeholder of $$('[data-icon]')) placeholder.append(icon(placeholder.dataset.icon));
 await window.musicApp.ready;
-const table = new MusicTable($('#tableViewport'), $('#tableBody'), selectionChanged, activateTrack);
+const table = new MusicTable($('#tableViewport'), $('#tableBody'), selectionChanged, activateTrack, revealTrack);
 let selectedMatch = null;
 let currentRenamePreview = null;
 let renamePreviewVersion = 0;
@@ -83,18 +83,18 @@ function issue(message, code = 'ERROR') {
 
 function renderOutputFolder() {
   const selected = state.outputFolder || '';
-  const pathLabel = $('#outputFolderPath');
-  pathLabel.textContent = selected || 'Choose where edited copies will be saved…';
-  pathLabel.title = selected;
-  pathLabel.classList.toggle('selected', Boolean(selected));
-  pathLabel.classList.toggle('muted', !selected);
-  $('#outputFolderButton').setAttribute('aria-invalid', String(!selected));
-  $('#outputFolderError').hidden = Boolean(selected);
+  for (const pathLabel of $$('.folder-path')) {
+    pathLabel.textContent = selected || 'Choose output folder';
+    pathLabel.title = selected;
+    pathLabel.classList.toggle('selected', Boolean(selected));
+  }
+  if (selected) $('#outputFolderError').hidden = true;
 }
 
 function requireOutputFolder() {
   if (state.outputFolder) return true;
   renderOutputFolder();
+  $('#outputFolderError').hidden = false;
   const message = 'Choose an Output Folder before previewing or saving.';
   issue(message, 'OUTPUT_NOT_SELECTED');
   toast(message, 'error');
@@ -120,6 +120,7 @@ async function chooseOutputFolder() {
 
 function renderIssues() {
   $('#issueBadge').textContent = `(${state.issues.length})`;
+  $('#activityLabel').textContent = state.issues.length ? `Activity · ${state.issues.length}` : 'Activity';
   const list = $('#issueList'); list.replaceChildren();
   if (!state.issues.length) { const p = document.createElement('p'); p.className = 'muted'; p.textContent = 'No issues.'; list.append(p); return; }
   for (const entry of state.issues) { const p = document.createElement('p'); p.textContent = `${entry.code}: ${entry.message}`; list.append(p); }
@@ -131,17 +132,24 @@ async function guarded(action, pendingMessage) {
 }
 
 function renderSummary(editedFileId) {
-  const statuses = state.records.map((record) => ({ record, status: recordStatus(record, isDirty(record.fileId, record)) }));
-  const done = statuses.filter((item) => item.status.done).length;
+  const statuses = state.records.map((record) => recordStatus(record, isDirty(record.fileId, record)));
+  const done = statuses.filter((status) => status.done).length;
   const incomplete = statuses.length - done;
-  const dirty = statuses.filter((item) => !item.status.done && item.status.dirty).length;
-  const conflicts = statuses.filter((item) => !item.status.done && item.status.conflict).length;
-  const errors = statuses.filter((item) => !item.status.done && item.status.error).length;
-  $('#allCount').textContent = `(${incomplete.toLocaleString()})`; $('#dirtyCount').textContent = `(${dirty})`;
-  $('#conflictCount').textContent = `(${conflicts})`; $('#errorCount').textContent = `(${errors})`; $('#doneCount').textContent = `(${done})`;
+  const dirty = statuses.filter((status) => !status.done && status.dirty).length;
+  const conflicts = statuses.filter((status) => !status.done && status.conflict).length;
+  const errors = statuses.filter((status) => !status.done && status.error).length;
+  const emptyLibrary = state.records.length === 0;
+  $('.library-panel').classList.toggle('empty-library', emptyLibrary);
+  $('#libraryEmpty').classList.toggle('no-imports', emptyLibrary);
+  $('#libraryEmptyTitle').textContent = controlsLocked ? 'Importing tracks…' : emptyLibrary ? 'No tracks imported' : 'No matching tracks';
+  $('#libraryEmptyHint').textContent = controlsLocked ? 'Scan progress appears in Activity.' : emptyLibrary
+    ? 'Import audio files or a folder to get started.' : 'Try another search or reset the filters.';
+  $('#emptyImportActions').hidden = !emptyLibrary || controlsLocked;
+  $('#resetFilters').hidden = emptyLibrary || controlsLocked;
+  $('#allCount').textContent = incomplete.toLocaleString(); $('#dirtyCount').textContent = dirty.toLocaleString();
+  $('#conflictCount').textContent = conflicts.toLocaleString(); $('#errorCount').textContent = errors.toLocaleString(); $('#doneCount').textContent = done.toLocaleString();
   $('#batchSelection').textContent = `${state.selectedIds.size} track${state.selectedIds.size === 1 ? '' : 's'} selected`;
-  $('#librarySelection').textContent = `${state.selectedIds.size.toLocaleString()} selected`;
-  $('#matchButtonLabel').textContent = `Auto Match (${state.selectedIds.size})`;
+  $('#librarySelection').textContent = `${state.selectedIds.size.toLocaleString()} checked`;
   $('#batchButton').disabled = state.selectedIds.size < 2; $('#matchButton').disabled = state.selectedIds.size < 1;
   const saveTargets = saveSelection();
   const saveUnavailable = controlsLocked || previewPending || state.isSaving || artworkPending || outputPickerPending;
@@ -152,7 +160,11 @@ function renderSummary(editedFileId) {
   $('#batchArtworkRemove').disabled = artworkUnavailable;
   $('#removeArtwork').disabled = artworkUnavailable || !state.activeId
     || (!getRecord(state.activeId)?.artwork?.length && state.artworkOperations.get(state.activeId)?.mode !== 'replace');
-  $('#outputFolderButton').disabled = outputPickerPending || previewPending || state.isSaving;
+  for (const picker of $$('#outputFolderButton, [data-output-picker]')) {
+    picker.disabled = outputPickerPending || previewPending || state.isSaving;
+  }
+  $('#deselectButton').disabled = !state.selectedIds.size;
+  $('#selectionArtworkLabel').textContent = state.selectedIds.size > 1 ? 'Batch artwork…' : 'Replace artwork…';
   $('#clearButton').disabled = controlsLocked || previewPending || state.isSaving;
   // A save completion clears the saved track's draft. Keep its inputs locked until then.
   $('#metadataForm').inert = state.isSaving || previewPending;
@@ -165,10 +177,10 @@ function renderSummary(editedFileId) {
   $('#selectAll').checked = visiblePage.length > 0 && selectedVisible === visiblePage.length;
   $('#selectAll').indeterminate = selectedVisible > 0 && selectedVisible < visiblePage.length;
   $('#selectAll').disabled = !visiblePage.length;
-  $('#trackCount').textContent = visible.length.toLocaleString();
-  $('#navArtwork').disabled = $('#artworkButton').disabled;
-  $('#navMatch').disabled = $('#matchButton').disabled;
-  $('#navRename').disabled = $('#renameButton').disabled;
+  $('#trackCount').textContent = `${statuses.length.toLocaleString()} imported`;
+  const draftCount = statuses.filter((status) => status.dirty).length;
+  $('#draftCount').textContent = `${draftCount.toLocaleString()} ${draftCount === 1 ? 'draft' : 'drafts'}`;
+  syncCommands();
   renderPagination(currentPage.page);
   renderInspector(getRecord(state.activeId));
   table.render(currentPage, editedFileId);
@@ -176,8 +188,10 @@ function renderSummary(editedFileId) {
 
 function renderPagination(page) {
   const first = page.itemCount ? page.startIndex + 1 : 0;
-  $('#paginationSummary').textContent = `Showing ${first}–${page.endIndex} of ${page.itemCount.toLocaleString()}`;
-  $('#paginationPage').textContent = `Page ${page.currentPage} of ${page.totalPages}`;
+  $('#paginationSummary').textContent = page.itemCount
+    ? `${first.toLocaleString()}–${page.endIndex.toLocaleString()} of ${page.itemCount.toLocaleString()}`
+    : '0 tracks';
+  $('#paginationPage').textContent = `${page.currentPage} / ${page.totalPages}`;
   $('#pageSize').value = String(page.pageSize);
   $('#firstPage').disabled = page.currentPage <= 1;
   $('#previousPage').disabled = page.currentPage <= 1;
@@ -192,6 +206,10 @@ function goToPage(page) {
 }
 
 function selectionChanged() { renderSummary(); }
+
+function revealTrack(fileId) {
+  if (fileId) return guarded(async () => unwrap(await window.musicApp.system.openPath(fileId)));
+}
 
 function arrayValue(value) { return Array.isArray(value) ? value.join('; ') : String(value || ''); }
 function fromField(field, value) { return ['artist', 'albumArtist', 'genre', 'composer'].includes(field) ? value.split(';').map((item) => item.trim()).filter(Boolean) : value; }
@@ -208,7 +226,11 @@ function artworkMarkup(target, artwork, staged) {
 
 function renderInspector(record) {
   $('#inspectorTrack').hidden = !record;
-  $('#inspectorHeading').hidden = Boolean(record);
+  $('#inspectorPlaceholder').hidden = Boolean(record);
+  $('#editorTabs').hidden = !record;
+  const filename = $('#inspectorFilename');
+  filename.textContent = record ? filenameFor(record) : '';
+  filename.title = filename.textContent;
   if (!record) return;
   const metadata = metadataFor(record.fileId);
   const title = $('#inspectorTitle');
@@ -241,8 +263,11 @@ function fillEditor(record) {
   ];
   const list = $('#technicalList'); list.replaceChildren();
   for (const [name, value] of fields) { const dt = document.createElement('dt'); dt.textContent = name; const dd = document.createElement('dd'); dd.textContent = String(value ?? 'Unknown'); list.append(dt, dd); }
-  $('#technicalLine').textContent = `${record.format}  |  ${record.sampleRate ? `${record.sampleRate / 1000} kHz` : 'Unknown'}  |  ${record.bitDepth ? `${record.bitDepth}-bit` : 'Unknown'}  |  ${record.channels || '—'} ch  |  ${duration(record.durationSeconds)}`;
-  $('#fileLine').textContent = `File: ${record.absolutePath}  •  Size: ${formatBytes(record.fileSize)}`;
+  $('#technicalLine').textContent = [record.format, record.sampleRate && `${record.sampleRate / 1000} kHz`, duration(record.durationSeconds)].filter(Boolean).join(' · ');
+  $('#fileLine').textContent = filenameFor(record);
+  $('#fileLine').title = record.absolutePath;
+  $('#readOnlyNotice').hidden = record.capabilities?.writeTags !== false;
+  $('#readOnlyNotice').textContent = record.capabilities?.readOnlyReason || 'This format supports inspection only.';
   renderLyrics(record);
   renderSummary();
 }
@@ -252,6 +277,7 @@ async function activateTrack(fileId) {
   if (!existing) return;
   const changed = state.activeId !== fileId;
   state.activeId = fileId;
+  setInspectorExpanded(true);
   fillEditor(existing);
   const currentLyrics = metadataFor(fileId);
   if (changed) selectLyricsKind(state.settings.preferSyncedLyrics && currentLyrics.syncedLyrics ? 'synced' : 'plain');
@@ -568,6 +594,10 @@ function setLocked(locked) {
   $('#importFilesButton').disabled = locked;
   $('#importFolderButton').disabled = locked;
   $('#tableViewport').setAttribute('aria-busy', String(locked));
+  if (!activeJobs.size) {
+    $('#currentOperation').hidden = !locked;
+    $('#currentOperation').textContent = 'Importing tracks…';
+  }
   renderSummary();
 }
 
@@ -817,6 +847,8 @@ function renderJob(job) {
   $('#skippedCount').textContent = lookup ? job.noMatch || 0 : job.skipped;
   $('#failedCount').textContent = job.failed; $('#jobConflictCount').textContent = lookup ? job.cancelled || 0 : job.conflict;
   $('#cancelJob').disabled = !['queued', 'running'].includes(job.state);
+  $('#currentOperation').hidden = $('#cancelJob').disabled;
+  $('#currentOperation').textContent = `${$('#jobTitle').textContent} ${job.processed}/${job.total}`;
 }
 
 function updateJob(job) {
@@ -1270,6 +1302,7 @@ function renderSortHeaders() {
 }
 
 function resetJobDisplay() {
+  $('#currentOperation').hidden = true;
   $('#jobBadge').textContent = '(0)'; $('#jobTitle').textContent = 'Ready'; $('#jobProgress').value = 0;
   $('#jobProgressText').textContent = '0 / 0 tracks'; $('#jobCurrent').textContent = 'No active operation.'; $('#jobTiming').textContent = '';
   $('#savedLabel').textContent = 'Saved'; $('#skippedLabel').textContent = 'Skipped'; $('#conflictLabel').textContent = 'Conflict';
@@ -1285,9 +1318,7 @@ function clearLogDisplay() {
 function resetTransientControls() {
   $('#globalSearch').value = ''; $('#listFilter').value = '';
   $$('.chip').forEach((chip) => setPressed(chip, chip.dataset.filter === 'all'));
-  $('#workspaceHeading').textContent = 'Music Library';
-  $$('.tab').forEach((tab) => setPressed(tab, tab.dataset.tab === 'basic'));
-  $$('.tab-page').forEach((page) => page.classList.toggle('selected', page.dataset.page === 'basic'));
+  selectMetadataTab('basic');
   $$('.activity-tab').forEach((tab) => setPressed(tab, tab.dataset.activity === 'jobs'));
   $$('.activity-page').forEach((page) => page.classList.toggle('selected', page.dataset.activityPage === 'jobs'));
   $('#metadataForm').reset(); $('#metadataForm').hidden = true; $('#editorEmpty').hidden = false; $('#technicalSummary').hidden = true;
@@ -1296,7 +1327,8 @@ function resetTransientControls() {
     $(`#batch${name}Mode`).value = 'KEEP'; $(`#batch${name}Value`).value = ''; $(`#batch${name}Value`).disabled = true;
   }
   $('#cleanupStrings').checked = false; $('#findText').value = ''; $('#replaceText').value = ''; $('#sequentialTracks').checked = false; $('#startTrack').value = '1';
-  $('#editorScroll').scrollTo(0, 0); $('#editorTabs').scrollLeft = 0; table.viewport.scrollTo(0, 0);
+  $('#outputFolderError').hidden = true;
+  table.viewport.scrollTo(0, 0);
 }
 
 function clearSessionDisplay() {
@@ -1332,30 +1364,157 @@ function setPressed(button, selected) {
   button.setAttribute('aria-pressed', String(selected));
 }
 
+function selectMetadataTab(name) {
+  for (const tab of $$('.tab')) {
+    const selected = tab.dataset.tab === name;
+    tab.classList.toggle('selected', selected);
+    tab.setAttribute('aria-selected', String(selected));
+    tab.tabIndex = selected ? 0 : -1;
+  }
+  for (const page of $$('.tab-page')) page.classList.toggle('selected', page.dataset.page === name);
+  $('#editorScroll').scrollTo(0, 0);
+}
+
 function openBatchDialog() {
   const dialog = $('#batchPanel');
   if (!dialog.open) dialog.showModal();
 }
 
-function setActivityExpanded(expanded) {
-  $('#activityPanel').classList.toggle('collapsed', !expanded);
-  const button = $('#collapseActivity');
-  const label = expanded ? 'Collapse activity panel' : 'Expand activity panel';
+function setInspectorExpanded(expanded) {
+  $('#editorPanel').hidden = !expanded;
+  const button = $('#toggleInspector');
+  const label = expanded ? 'Collapse inspector' : 'Expand inspector';
   button.setAttribute('aria-expanded', String(expanded));
   button.setAttribute('aria-label', label);
   button.title = label;
 }
 
+function setActivityExpanded(expanded) {
+  $('#activityPanel').hidden = !expanded;
+  $('#activityButton').setAttribute('aria-expanded', String(expanded));
+}
+
+function syncCommands() {
+  const query = $('#commandQuery').value.trim().toLowerCase();
+  const commands = $$('#commandList [data-command]');
+  for (const button of $$('[data-command]')) button.disabled = document.getElementById(button.dataset.command).disabled;
+  for (const button of commands) button.hidden = !button.textContent.toLowerCase().includes(query);
+  $('#commandsEmpty').hidden = commands.some((button) => !button.hidden);
+}
+
+function openCommands() {
+  if ($('dialog[open]')) return;
+  $('#commandQuery').value = '';
+  syncCommands();
+  $('#commandsDialog').showModal();
+}
+
+function selectSettingsPage(name) {
+  for (const button of $$('[data-settings-tab]')) setPressed(button, button.dataset.settingsTab === name);
+  for (const page of $$('[data-settings-page]')) page.hidden = page.dataset.settingsPage !== name;
+  $('.settings-scroll').scrollTop = 0;
+}
+
+function bindSelectionMenu() {
+  const button = $('#selectionButton');
+  const menu = $('#selectionMenu');
+  const enabledItems = () => [...menu.querySelectorAll('button:not(:disabled)')];
+  const close = (restoreFocus = false) => {
+    if (menu.hidden) return;
+    menu.hidden = true;
+    button.setAttribute('aria-expanded', 'false');
+    if (restoreFocus) button.focus();
+  };
+  const open = () => {
+    table.dismissTrackMenu();
+    menu.hidden = false;
+    const { right, bottom } = button.getBoundingClientRect();
+    menu.style.left = `${Math.max(6, Math.min(right - menu.offsetWidth, innerWidth - menu.offsetWidth - 6))}px`;
+    menu.style.top = `${Math.max(6, Math.min(bottom + 3, innerHeight - menu.offsetHeight - 6))}px`;
+    button.setAttribute('aria-expanded', 'true');
+    enabledItems()[0]?.focus();
+  };
+  button.addEventListener('click', () => menu.hidden ? open() : close(true));
+  menu.addEventListener('click', (event) => { if (event.target.closest('button')) close(true); }, true);
+  menu.addEventListener('keydown', (event) => {
+    if (event.key === 'Escape' || event.key === 'Tab') {
+      if (event.key === 'Escape') event.preventDefault();
+      close(true);
+      return;
+    }
+    const items = enabledItems();
+    const index = items.indexOf(event.target);
+    const next = {
+      ArrowUp: (index + items.length - 1) % items.length,
+      ArrowDown: (index + 1) % items.length,
+      Home: 0,
+      End: items.length - 1
+    }[event.key];
+    if (next === undefined) return;
+    event.preventDefault();
+    items[next]?.focus();
+  });
+  document.addEventListener('pointerdown', (event) => {
+    if (!menu.contains(event.target) && !button.contains(event.target)) close();
+  });
+  window.addEventListener('resize', () => close(true));
+  window.addEventListener('blur', () => close());
+}
+
 function renderWorkerStatus(worker) {
-  const indicator = icon(worker.ready ? 'check' : 'issue');
-  indicator.classList.add(worker.ready ? 'worker-ready' : 'worker-unavailable');
+  const indicator = icon(worker.ready ? 'dot' : 'issue');
+  if (worker.ready) indicator.classList.add('worker-dot');
   const label = document.createElement('span');
   label.textContent = worker.ready ? 'Metadata worker ready' : 'Metadata worker unavailable';
   label.title = worker.message || '';
-  $('#workspaceStatus').replaceChildren(indicator, label);
+  const status = $('#workspaceStatus');
+  status.classList.toggle('worker-ready', worker.ready);
+  status.classList.toggle('worker-unavailable', !worker.ready);
+  status.replaceChildren(indicator, label);
 }
 
 function bindEvents() {
+  bindSelectionMenu();
+  $('#toggleInspector').addEventListener('click', () => setInspectorExpanded($('#editorPanel').hidden));
+  $('#commandsButton').addEventListener('click', openCommands);
+  $('#commandQuery').addEventListener('input', syncCommands);
+  $('#commandQuery').addEventListener('keydown', (event) => {
+    if (event.key !== 'Enter' || event.isComposing) return;
+    event.preventDefault();
+    $('#commandList button:not([hidden]):not(:disabled)')?.click();
+  });
+  document.addEventListener('keydown', (event) => {
+    if (event.key.toLowerCase() !== 'k' || (!event.ctrlKey && !event.metaKey) || $('dialog[open]')) return;
+    event.preventDefault();
+    openCommands();
+  });
+  for (const button of $$('[data-command]')) {
+    button.addEventListener('click', () => {
+      const target = document.getElementById(button.dataset.command);
+      if (target.disabled) return;
+      button.closest('dialog')?.close();
+      target.click();
+    });
+  }
+  $('#filterListButton').addEventListener('click', () => $('#listFilterDialog').showModal());
+  $('#resetListFilter').addEventListener('click', () => {
+    $('#listFilter').value = '';
+    state.listFilter = '';
+    goToPage(1);
+    $('#listFilter').focus();
+  });
+  $('#resetFilters').addEventListener('click', () => {
+    $('#globalSearch').value = ''; $('#listFilter').value = '';
+    state.search = ''; state.listFilter = '';
+    $('[data-filter="all"]').click();
+    goToPage(1);
+    $('#globalSearch').focus();
+  });
+  $('#deselectButton').addEventListener('click', () => {
+    state.selectedIds.clear();
+    table.resetSelectionAnchor();
+    renderSummary();
+  });
   $('#importFilesButton').addEventListener('click', () => importSelection('files')); $('#importFolderButton').addEventListener('click', () => importSelection('folder'));
   $('#clearButton').addEventListener('click', requestSessionClear);
   $('#clearSessionDialog').addEventListener('close', (event) => {
@@ -1366,7 +1525,6 @@ function bindEvents() {
   $('#filterChips').addEventListener('click', (event) => {
     const chip = event.target.closest('.chip'); if (!chip) return;
     $$('.chip').forEach((item) => setPressed(item, item === chip));
-    $('#workspaceHeading').textContent = chip.dataset.filter === 'all' ? 'Music Library' : chip.querySelector('.nav-text').textContent;
     if (setStatusFilter(chip.dataset.filter)) {
       table.resetSelectionAnchor();
       $('#metadataForm').hidden = true; $('#editorEmpty').hidden = false; $('#technicalSummary').hidden = true;
@@ -1393,8 +1551,10 @@ function bindEvents() {
     renderSummary();
   });
   $('#themeButton').addEventListener('click', () => applyTheme(state.settings.theme === 'light' ? 'dark' : 'light'));
-  $('#outputFolderButton').addEventListener('click', chooseOutputFolder);
+  for (const picker of $$('#outputFolderButton, [data-output-picker]')) picker.addEventListener('click', chooseOutputFolder);
+  for (const tab of $$('[data-settings-tab]')) tab.addEventListener('click', () => selectSettingsPage(tab.dataset.settingsTab));
   $('#settingsButton').addEventListener('click', () => {
+    selectSettingsPage('library');
     $('#recursiveSetting').checked = state.settings.recursiveImport; $('#acoustIdKey').value = ''; $('#discogsToken').value = ''; $('#fpcalcPath').value = state.settings.fpcalcPath || '';
     for (const name of ['enableLyricsLookup', 'preferSyncedLyrics', 'preserveExistingLyrics', 'exportLrcSidecar', 'requireLyricsReview']) $(`#${name}`).checked = state.settings[name] !== false;
     $('#settingsDialog').showModal();
@@ -1402,10 +1562,6 @@ function bindEvents() {
   $('#saveSettings').addEventListener('click', saveSettings); $('#saveButton').addEventListener('click', () => previewSave());
   $('#artworkButton').addEventListener('click', () => state.selectedIds.size > 1 ? stageBatchArtwork() : stageArtwork()); $('#replaceArtwork').addEventListener('click', stageArtwork); $('#removeArtwork').addEventListener('click', removeArtwork);
   $('#batchButton').addEventListener('click', openBatchDialog);
-  $('#navBatch').addEventListener('click', openBatchDialog);
-  for (const [navigation, action] of [
-    ['navMatch', 'matchButton'], ['navRename', 'renameButton'], ['navArtwork', 'artworkButton']
-  ]) $(`#${navigation}`).addEventListener('click', () => $(`#${action}`).click());
   ['Artist', 'Album', 'Genre', 'Date'].forEach((name) => $(`#batch${name}Mode`).addEventListener('change', (event) => { const input = $(`#batch${name}Value`); input.disabled = event.target.value !== 'REPLACE'; input.placeholder = event.target.value === 'CLEAR' ? '(will clear field)' : ''; }));
   $('#batchArtworkReplace').addEventListener('click', stageBatchArtwork); $('#batchArtworkRemove').addEventListener('click', removeBatchArtwork);
   $('#previewBatch').addEventListener('click', () => previewSave(true)); $('#confirmSave').addEventListener('click', confirmPreview);
@@ -1470,21 +1626,38 @@ function bindEvents() {
       if (dialog.querySelector('form').getAttribute('aria-busy') === 'true') event.preventDefault();
     });
   }
-  $('#revealButton').addEventListener('click', () => state.activeId && guarded(async () => unwrap(await window.musicApp.system.openPath(state.activeId))));
+  $('#revealButton').addEventListener('click', () => revealTrack(state.activeId));
   $('#copyTechnicalFromTab').addEventListener('click', () => $('#copyTechnical').click());
-  $('#copyTechnical').addEventListener('click', async () => { try { await window.musicApp.system.copyText(`${$('#technicalLine').textContent}\n${$('#fileLine').textContent}`); toast('Technical information copied.'); } catch { toast('Clipboard access is unavailable.', 'error'); } });
+  $('#copyTechnical').addEventListener('click', async () => {
+    const details = [...$('#technicalList').children].map((field, index) => `${field.textContent}${index % 2 ? '\n' : ': '}`).join('');
+    try { await window.musicApp.system.copyText(details.trimEnd()); toast('Technical information copied.'); }
+    catch { toast('Clipboard access is unavailable.', 'error'); }
+  });
   $('#clearLogs').addEventListener('click', () => { clearLogDisplay(); toast('Activity log cleared.'); });
-  $('#collapseActivity').addEventListener('click', () => setActivityExpanded($('#activityPanel').classList.contains('collapsed')));
+  $('#activityButton').addEventListener('click', () => setActivityExpanded($('#activityPanel').hidden));
+  $('#collapseActivity').addEventListener('click', () => {
+    setActivityExpanded(false);
+    $('#activityButton').focus();
+  });
   $$('.activity-tab').forEach((button) => button.addEventListener('click', () => {
-    setActivityExpanded(true);
     $$('.activity-tab').forEach((item) => setPressed(item, item === button));
     $$('.activity-page').forEach((page) => page.classList.toggle('selected', page.dataset.activityPage === button.dataset.activity));
   }));
-  $$('.tab').forEach((button) => button.addEventListener('click', () => {
-    $$('.tab').forEach((item) => setPressed(item, item === button));
-    $$('.tab-page').forEach((page) => page.classList.toggle('selected', page.dataset.page === button.dataset.tab));
-    $('#editorScroll').scrollTo(0, 0);
-  }));
+  $$('.tab').forEach((button) => button.addEventListener('click', () => selectMetadataTab(button.dataset.tab)));
+  $('#editorTabs').addEventListener('keydown', (event) => {
+    const tabs = $$('.tab');
+    const index = tabs.indexOf(event.target);
+    const next = {
+      ArrowLeft: (index + tabs.length - 1) % tabs.length,
+      ArrowRight: (index + 1) % tabs.length,
+      Home: 0,
+      End: tabs.length - 1
+    }[event.key];
+    if (next === undefined) return;
+    event.preventDefault();
+    selectMetadataTab(tabs[next].dataset.tab);
+    tabs[next].focus();
+  });
   $('#metadataForm').addEventListener('input', (event) => {
     const input = event.target.closest('[name]'); if (!input || !state.activeId) return;
     const field = input.dataset.mirror || input.name.replace(/_copy$/, ''); setDraftField(state.activeId, field, fromField(field, input.value));
@@ -1518,7 +1691,7 @@ async function saveSettings() {
 async function initialize() {
   bindEvents();
   for (const marker of $$('.status-dot')) marker.append(icon('dot'));
-  renderSortHeaders(); renderIssues(); renderOutputFolder();
+  renderSortHeaders(); renderIssues(); renderOutputFolder(); renderSummary();
   const status = await guarded(async () => unwrap(await window.musicApp.app.status()));
   if (status) { state.settings = status.settings; state.outputFolder = status.outputFolder || ''; renderOutputFolder(); applyTheme(status.settings.theme, false); renderWorkerStatus(status.worker); if (!status.worker.ready && status.worker.code) issue(status.worker.message, status.worker.code); else log(status.worker.message); }
   else renderWorkerStatus({ ready: false });

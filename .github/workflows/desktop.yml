@@ -2,6 +2,11 @@ name: Native desktop builds
 
 on:
   workflow_dispatch:
+    inputs:
+      release:
+        description: Build with the macOS release configuration
+        type: boolean
+        default: false
   pull_request:
 
 permissions:
@@ -46,7 +51,6 @@ jobs:
         run: |
           uv venv --python 3.12 --managed-python --seed .venv
           .venv/bin/python -m pip install -r requirements-build.txt
-          if ! command -v ffmpeg; then brew install ffmpeg; fi
       - name: Prepare Python on Windows
         if: runner.os == 'Windows'
         shell: pwsh
@@ -58,18 +62,60 @@ jobs:
             "$env:ChocolateyInstall\bin" | Out-File -FilePath $env:GITHUB_PATH -Append
           }
       - name: Build bundles
+        if: runner.os != 'macOS' || !inputs.release
         run: npm run build -- --bundles ${{ matrix.bundles }} -- --locked
+      - name: Build macOS release bundles
+        if: runner.os == 'macOS' && inputs.release
+        run: npm run build -- --bundles app,dmg --config src-tauri/tauri.macos.release.conf.json -- --locked
+      - name: Check macOS release worker startup
+        if: runner.os == 'macOS' && inputs.release
+        shell: bash
+        run: |
+          printf '%s\n' '{"id":1,"action":"ping","payload":{}}' | \
+            src-tauri/target/release/bundle/macos/Tagify.app/Contents/MacOS/metadata-worker
       - name: Test bundled macOS backend
         if: runner.os == 'macOS'
         env:
           MUSIC_METADATA_BUNDLE_DIR: ${{ github.workspace }}/src-tauri/target/release/bundle/macos/Tagify.app/Contents/MacOS
-        run: npm run test:packaged
+        run: |
+          if ! command -v ffmpeg; then brew install ffmpeg; fi
+          npm run test:packaged
       - name: Test Windows backend
         if: runner.os == 'Windows'
         timeout-minutes: 3
         env:
           MUSIC_METADATA_BUNDLE_DIR: ${{ github.workspace }}/src-tauri/target/release
         run: npm run test:packaged
+      - name: Verify Windows release installers
+        if: runner.os == 'Windows' && inputs.release
+        shell: pwsh
+        timeout-minutes: 5
+        run: |
+          $bundles = 'src-tauri/target/release/bundle'
+          $nsis = Get-ChildItem "$bundles/nsis/*-setup.exe" -File
+          $msi = Get-ChildItem "$bundles/msi/*.msi" -File
+          if (@($nsis).Count -ne 1 -or @($msi).Count -ne 1) { throw 'Expected one NSIS and one MSI installer.' }
+          $nsisDir = Join-Path $env:RUNNER_TEMP 'tagify-nsis'
+          $msiDir = Join-Path $env:RUNNER_TEMP 'tagify-msi'
+          $setup = Start-Process $nsis.FullName -ArgumentList '/S', "/D=$nsisDir" -Wait -PassThru
+          if ($setup.ExitCode -ne 0) { throw "NSIS installation failed with exit code $($setup.ExitCode)." }
+          $setup = Start-Process msiexec.exe -ArgumentList '/a', "`"$($msi.FullName)`"", '/qn', "TARGETDIR=`"$msiDir`"" -Wait -PassThru
+          if ($setup.ExitCode -ne 0) { throw "MSI administrative installation failed with exit code $($setup.ExitCode)." }
+          foreach ($dir in $nsisDir, $msiDir) {
+            $app = Get-ChildItem $dir -Recurse -Filter Tagify.exe -File | Select-Object -First 1
+            if (!$app) { throw "Tagify.exe missing from $dir." }
+            foreach ($name in 'Tagify.exe', 'music-backend.exe', 'metadata-worker.exe') {
+              $binary = Join-Path $app.DirectoryName $name
+              $bytes = [IO.File]::ReadAllBytes($binary)
+              $header = [BitConverter]::ToInt32($bytes, 0x3c)
+              if ([BitConverter]::ToUInt16($bytes, $header + 4) -ne 0x8664) { throw "$binary is not x64." }
+              Write-Host "Verified x64 $binary ($($bytes.Length) bytes)"
+            }
+            $env:MUSIC_METADATA_BUNDLE_DIR = $app.DirectoryName
+            npm run test:packaged
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
+          Get-AuthenticodeSignature $nsis.FullName, $msi.FullName | Format-Table Path, Status
       - uses: actions/upload-artifact@v4
         with:
           name: tagify-${{ matrix.name }}

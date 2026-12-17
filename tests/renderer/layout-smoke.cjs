@@ -21,10 +21,11 @@ async function runLayoutSmokeTest({ evaluate, resize, capture }) {
     await new Promise((resolve) => setTimeout(resolve, 0));
     document.querySelector('.table-row')?.click();
     document.querySelector('.table-row input[type="checkbox"]')?.click();
+    document.getElementById('activityButton').click();
     for (const id of ['savedCount', 'skippedCount', 'failedCount', 'jobConflictCount']) document.getElementById(id).textContent = '123456';
   })()`);
   const results = [];
-  for (const [width, height] of [[1620, 928], [1440, 900], [1180, 780], [900, 650]]) {
+  for (const [width, height] of [[1920, 1080], [1440, 900], [1280, 800], [1024, 768], [900, 650]]) {
     await resize(width, height);
     await new Promise((resolve) => setTimeout(resolve, 300));
     const layout = await evaluate(`(async () => {
@@ -51,7 +52,7 @@ async function runLayoutSmokeTest({ evaluate, resize, capture }) {
         await new Promise((resolve) => setTimeout(resolve, 0));
         const maxScroll = Math.max(0, editorScroll.scrollHeight - editorScroll.clientHeight);
         const scrollBox = editorScroll.getBoundingClientRect();
-        const lastBox = document.getElementById('technicalSummary').getBoundingClientRect();
+        const lastBox = document.querySelector('.tab-page.selected').getBoundingClientRect();
         tabScroll.push({
           tab: button.dataset.tab,
           clientHeight: editorScroll.clientHeight,
@@ -61,7 +62,7 @@ async function runLayoutSmokeTest({ evaluate, resize, capture }) {
         });
       }
       const editorBox = editor.getBoundingClientRect();
-      const tracksWidth = document.querySelector('.library-panel').getBoundingClientRect().width;
+      const library = document.querySelector('.library-panel').getBoundingClientRect();
       const tabsBox = tabs.getBoundingClientRect();
       const scrollBox = editorScroll.getBoundingClientRect();
       return {
@@ -72,10 +73,12 @@ async function runLayoutSmokeTest({ evaluate, resize, capture }) {
         outOfHorizontalBounds: Object.values(boxes).some((box) => box.left < -1 || box.right > innerWidth + 1),
         overlappingCriticalRegions: boxes.activityPanel.top < boxes.editorPanel.bottom - 1 && boxes.activityPanel.bottom > boxes.editorPanel.top + 1,
         counterOverlap,
-        fixedPanelRatio: Math.abs(tracksWidth - (tracksWidth + editorBox.width) * 0.65) < 1,
+        bottomDocked: library.bottom <= editorBox.top && Math.abs(library.width - editorBox.width) < 1
+          && Math.abs(editorBox.height - Math.min(310, Math.max(216, innerHeight * .32))) <= 1,
         editorTabsPinned: tabsBox.top >= editorBox.top - 1 && tabsBox.bottom <= scrollBox.top + 1,
+        editorTabsOneRow: [...tabs.children].every((tab) => tab.offsetTop === tabs.firstElementChild.offsetTop),
         removedUiAbsent: !document.getElementById('librarySummary') && !document.getElementById('standardDensity')
-          && !document.getElementById('compactDensity') && !document.querySelector('.status-cell')
+          && !document.getElementById('compactDensity') && Boolean(document.querySelector('.status-cell'))
           && !document.getElementById('splitter') && !document.getElementById('navSettings'),
         tabScroll,
         boxes
@@ -112,12 +115,12 @@ async function runLayoutSmokeTest({ evaluate, resize, capture }) {
     const originalTitleWidth = viewport.style.getPropertyValue('--column-title');
     const originalContentWidth = viewport.style.getPropertyValue('--table-content-width');
     viewport.style.setProperty('--column-title', '1200px');
-    viewport.style.setProperty('--table-content-width', '1769px');
+    viewport.style.setProperty('--table-content-width', '2235px');
     await new Promise((resolve) => setTimeout(resolve, 0));
     viewport.scrollLeft = viewport.scrollWidth;
     await new Promise((resolve) => setTimeout(resolve, 0));
     const viewportLeft = viewport.getBoundingClientRect().left;
-    const finalColumnBox = document.querySelector('.table-header .completed-cell').getBoundingClientRect();
+    const finalColumnBox = document.querySelector('.table-header .row-actions').getBoundingClientRect();
     const headerBox = document.querySelector('.table-header').getBoundingClientRect();
     const rowBox = document.querySelector('.table-row').getBoundingClientRect();
     const horizontalGrid = {
@@ -154,18 +157,49 @@ async function runLayoutSmokeTest({ evaluate, resize, capture }) {
     const editorLeft = editorScroll.getBoundingClientRect().left;
     const fieldBox = document.querySelector('[name="discTotal"]').getBoundingClientRect();
     const inspectorScroll = {
-      hasHorizontalScrollbar: editorScroll.scrollLeft > 0 && editorScroll.offsetHeight > editorScroll.clientHeight,
+      fitsMinimumWidth: editorScroll.scrollWidth <= editorScroll.clientWidth + 1 && editorScroll.scrollLeft === 0,
       reachesFinalField: fieldBox.left >= editorLeft - 1 && fieldBox.right <= editorLeft + editorScroll.clientWidth + 1,
       keptDraft: state.drafts.get(state.activeId)?.title === draftTitle,
       keptFocus: document.activeElement === titleInput
     };
+    document.querySelector('[data-tab="basic"]').focus();
+    document.activeElement.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true }));
+    const inspectorKeyboard = document.activeElement.dataset.tab === 'album'
+      && document.activeElement.getAttribute('aria-selected') === 'true'
+      && document.querySelector('[data-page="album"]').classList.contains('selected');
     document.querySelector('[data-tab="album"]').click();
     inspectorScroll.tabStartsAtLeftEdge = editorScroll.scrollLeft === 0;
     document.querySelector('[data-tab="basic"]').click();
+    const menu = document.getElementById('trackMenu');
+    const menuSource = document.querySelector('.table-row .inspect-track');
+    const selectionBeforeMenu = state.selectedIds.has('layout-smoke-track');
+    menuSource.focus();
+    menuSource.dispatchEvent(new KeyboardEvent('keydown', { key: 'F10', shiftKey: true, bubbles: true }));
+    const trackMenu = { keyboardOpens: !menu.hidden && document.activeElement.dataset.action === 'inspect' };
+    document.activeElement.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true }));
+    trackMenu.arrowMovesFocus = document.activeElement.dataset.action === 'select';
+    document.activeElement.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+    trackMenu.escapeRestoresFocus = menu.hidden && document.activeElement === menuSource;
+    menuSource.dispatchEvent(new MouseEvent('contextmenu', { clientX: innerWidth - 1, clientY: innerHeight - 1, bubbles: true, cancelable: true }));
+    const menuBox = menu.getBoundingClientRect();
+    trackMenu.fitsWindow = !menu.hidden && menuBox.right <= innerWidth && menuBox.bottom <= innerHeight;
+    menu.querySelector('[data-action="select"]').click();
+    trackMenu.usesExistingSelection = menu.hidden && state.selectedIds.has('layout-smoke-track') !== selectionBeforeMenu
+      && state.activeId === 'layout-smoke-track';
+    document.querySelector('.table-row input').click();
     const batchDialog = document.getElementById('batchPanel');
     const batchMode = document.getElementById('batchArtistMode');
     const batchValue = document.getElementById('batchArtistValue');
-    document.getElementById('navBatch').click();
+    const originalRecord = state.records[0];
+    const secondRecord = { ...originalRecord, fileId: 'layout-smoke-second', absolutePath: '/synthetic/second.flac' };
+    const batchButton = document.getElementById('batchButton');
+    const oneTrackScopePreserved = batchButton.disabled;
+    state.records.push(secondRecord);
+    const globalSearch = document.getElementById('globalSearch');
+    globalSearch.dispatchEvent(new Event('input', { bubbles: true }));
+    const selectAll = document.getElementById('selectAll');
+    if (!selectAll.checked) selectAll.click();
+    batchButton.click();
     const batchBox = batchDialog.getBoundingClientRect();
     batchMode.value = 'REPLACE';
     batchMode.dispatchEvent(new Event('change', { bubbles: true }));
@@ -173,19 +207,53 @@ async function runLayoutSmokeTest({ evaluate, resize, capture }) {
     const batchModal = {
       modal: batchDialog.matches(':modal') && !document.getElementById('editorPanel').contains(batchDialog),
       fitsViewport: batchBox.left >= 0 && batchBox.right <= innerWidth && batchBox.top >= 0 && batchBox.bottom <= innerHeight,
-      oneTrackScopePreserved: document.getElementById('previewBatch').disabled,
+      oneTrackScopePreserved,
       existingBatchControlsConnected: !batchValue.disabled
     };
     batchDialog.close();
-    document.getElementById('navBatch').click();
+    batchButton.click();
     batchModal.controlsSurviveClose = batchValue.value === 'Staged batch artist';
     batchDialog.close();
-    const activityContent = document.getElementById('activityContent');
+    state.records.pop();
+    state.selectedIds.delete(secondRecord.fileId);
+    globalSearch.dispatchEvent(new Event('input', { bubbles: true }));
+
     const collapse = document.getElementById('collapseActivity');
+    const activityButton = document.getElementById('activityButton');
+    const activityPanel = document.getElementById('activityPanel');
     collapse.click();
-    const activity = { collapsed: collapse.getAttribute('aria-expanded') === 'false' && !activityContent.getBoundingClientRect().height };
+    const activity = { collapsed: activityButton.getAttribute('aria-expanded') === 'false' && activityPanel.hidden };
+    activityButton.click();
     document.querySelector('[data-activity="logs"]').click();
-    activity.expandedOnTab = collapse.getAttribute('aria-expanded') === 'true' && activityContent.getBoundingClientRect().height > 0;
+    activity.expanded = activityButton.getAttribute('aria-expanded') === 'true' && !activityPanel.hidden;
+    activity.logsVisible = document.querySelector('[data-activity-page="logs"]').classList.contains('selected');
+    activityButton.click();
+
+    const dock = document.getElementById('editorPanel');
+    const toggleInspector = document.getElementById('toggleInspector');
+    toggleInspector.click();
+    inspectorScroll.collapsed = dock.hidden && toggleInspector.getAttribute('aria-expanded') === 'false';
+    toggleInspector.click();
+    inspectorScroll.expandedWithoutLosingDraft = !dock.hidden && titleInput.value === draftTitle;
+    const selectionButton = document.getElementById('selectionButton');
+    selectionButton.click();
+    const selectionMenu = document.getElementById('selectionMenu');
+    keyboardFocus.selectionMenuOpened = !selectionMenu.hidden && selectionMenu.contains(document.activeElement);
+    document.activeElement.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+    keyboardFocus.selectionMenuEscapeRestoresFocus = selectionMenu.hidden && document.activeElement === selectionButton;
+    document.dispatchEvent(new KeyboardEvent('keydown', { key: 'k', ctrlKey: true, bubbles: true }));
+    const commands = document.getElementById('commandsDialog');
+    const commandSearch = document.getElementById('commandQuery');
+    commandSearch.value = 'settings';
+    commandSearch.dispatchEvent(new Event('input', { bubbles: true }));
+    keyboardFocus.commandSearch = commands.matches(':modal') && commandSearch === document.activeElement
+      && commands.querySelectorAll('[data-command]:not([hidden])').length === 1;
+    commandSearch.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
+    keyboardFocus.commandRunsExistingAction = !commands.open && settingsDialog.matches(':modal');
+    document.querySelector('[data-settings-tab="providers"]').click();
+    keyboardFocus.settingsPages = !document.querySelector('[data-settings-page="providers"]').hidden
+      && document.querySelector('[data-settings-page="library"]').hidden;
+    settingsDialog.close();
     const longAlbum = 'A deliberately long album title used to verify that candidate metadata stays inside its own column and is truncated with an ellipsis';
     const primaryCandidate = {
       sourceId: 'smoke-primary', source: 'MusicBrainz', title: 'Layout smoke track', artist: ['Test artist'], album: longAlbum,
@@ -396,7 +464,7 @@ async function runLayoutSmokeTest({ evaluate, resize, capture }) {
       issuesReset: state.issues.length === 0 && document.getElementById('issueBadge').textContent === '(0)',
       themePreserved: root.dataset.theme === originalTheme
     };
-    return { switchedTheme, restoredTheme, headerSettingsOpens, horizontalGrid, inspectorScroll, keyboardFocus, batchModal, activity, matchReview, previewLayout, lyricsLayout, lyricsReviewLayout, clear };
+    return { switchedTheme, restoredTheme, headerSettingsOpens, horizontalGrid, inspectorScroll, inspectorKeyboard, trackMenu, keyboardFocus, batchModal, activity, matchReview, previewLayout, lyricsLayout, lyricsReviewLayout, clear };
   })()`);
   const virtualization = await evaluate(`(async () => {
     const { state } = await import('./state/app-state.js');
@@ -413,9 +481,11 @@ async function runLayoutSmokeTest({ evaluate, resize, capture }) {
     return result;
   })()`);
   const failed = results.some((result) => result.horizontalOverflow || result.zeroSizedCriticalRegion || result.outOfHorizontalBounds
-      || result.overlappingCriticalRegions || result.counterOverlap || !result.fixedPanelRatio || !result.editorTabsPinned || !result.removedUiAbsent
+      || result.overlappingCriticalRegions || result.counterOverlap || !result.bottomDocked || !result.editorTabsPinned
+      || !result.editorTabsOneRow || !result.removedUiAbsent
       || result.tabScroll.some((tab) => !tab.reachesEnd || !tab.lastControlVisible))
-    || !interactions.switchedTheme || !interactions.restoredTheme || !interactions.headerSettingsOpens
+    || !interactions.switchedTheme || !interactions.restoredTheme || !interactions.headerSettingsOpens || !interactions.inspectorKeyboard
+    || Object.values(interactions.trackMenu).some((value) => !value)
     || Object.values(interactions.horizontalGrid).some((value) => !value)
     || Object.values(interactions.inspectorScroll).some((value) => !value)
     || Object.values(interactions.keyboardFocus).some((value) => !value)

@@ -59,7 +59,7 @@ Thực hiện RELEASE BUILD khi user yêu cầu clean source và build final, y�
 - Khi kiểm tra khởi chạy bản TEST hoặc RELEASE, đặt `MUSIC_METADATA_DATA_DIR` thành đường dẫn tuyệt đối đến thư mục `data/` dành riêng cho kiểm thử và dùng `MUSIC_METADATA_WEBVIEW_EPHEMERAL=1` khi cần WebView tạm. Có thể dùng `build/test/<os>/<arch>/data/` cho hồ sơ kiểm thử dùng lại giữa các version.
 - Giữ dữ liệu runtime ngoài bộ cài, `.app`, `.dmg` và thư mục artifact theo version. Không đóng gói, commit, tự sao chép hoặc đồng bộ dữ liệu người dùng giữa các môi trường.
 - Tiếp tục sử dụng dữ liệu đã có tại profile được chọn. Nếu không thể truy cập hoặc tạo profile, báo lỗi rõ ràng. Không âm thầm chuyển sang profile khác hoặc làm suy yếu bảo mật lưu trữ.
-- Bảo vệ mọi profile và thư mục `data/` khi clean, build, rebuild hoặc thay artifact. Khi clean source, nếu còn `<rootfolder>/build/otp-test/` thì dọn toàn bộ đúng đường dẫn này, kể cả dữ liệu thử OTP bên trong. Ngoại lệ chỉ áp dụng cho dữ liệu thử tại đường dẫn cũ đó.
+- Bảo vệ mọi profile và thư mục `data/` khi clean, build, rebuild hoặc thay artifact.
 
 ## 5. Quản lý artifact và Git
 
@@ -162,7 +162,7 @@ Ví dụ vòng đời của version
 - Chỉ tăng version khi người dùng yêu cầu hoặc quy trình release hiện hành có yêu cầu tăng version. Mặc định dùng version hiện hành khi fix bug, cập nhật tính năng hoặc tạo TEST BUILD.
 - Nếu người dùng chỉ định rõ version đích, ưu tiên version đó với điều kiện đáp ứng mục 8.1. Trong các trường hợp tăng version còn lại, áp dụng mục 8.2 và không bỏ qua version trung gian.
 - Không tự ý tăng `MAJOR` hoặc `MINOR` dựa trên mức độ thay đổi của source code.
-- Khi người dùng yêu cầu nâng version, áp dụng RELEASE BUILD theo mục 3. Dọn toàn bộ output tạm và các artifact TEST cũ ở mọi version, hệ điều hành và kiến trúc, kể cả artifact còn lại ở thư mục `test/` cũ. Nếu có `build/otp-test/`, xử lý theo mục 4. Bảo vệ dữ liệu người dùng và các artifact RELEASE hiện có. Sau khi clean và đồng bộ version, build mới cho các đích trong phạm vi yêu cầu.
+- Khi người dùng yêu cầu nâng version, áp dụng RELEASE BUILD theo mục 3. Dọn toàn bộ output tạm và các artifact TEST cũ ở mọi version, hệ điều hành và kiến trúc, kể cả artifact còn lại ở thư mục `test/` cũ. Bảo vệ dữ liệu người dùng và các artifact RELEASE hiện có. Sau khi clean và đồng bộ version, build mới cho các đích trong phạm vi yêu cầu.
 
 ### 8.5. Đồng bộ version
 

@@ -5,19 +5,21 @@ import { icon } from './icons.js';
 
 const COLUMN_WIDTHS_KEY = 'music-metadata-editor.column-widths.v1';
 export const COLUMN_DEFINITIONS = Object.freeze([
-  { key: 'filename', className: 'filename-cell', minWidth: 120, defaultWidth: 125, alignment: 'left', resizable: true },
-  { key: 'title', className: 'title-cell', minWidth: 96, defaultWidth: 174, alignment: 'left', resizable: true },
-  { key: 'artist', className: 'artist-cell', minWidth: 88, defaultWidth: 108, alignment: 'left', resizable: true },
-  { key: 'album', className: 'album-cell', minWidth: 96, defaultWidth: 138, alignment: 'left', resizable: true },
-  { key: 'year', className: 'year-cell', minWidth: 58, defaultWidth: 60, alignment: 'center', resizable: true },
-  { key: 'genre', className: 'genre-cell', minWidth: 72, defaultWidth: 86, alignment: 'center', resizable: true },
-  { key: 'track', className: 'track-cell', minWidth: 61, defaultWidth: 64, alignment: 'center', resizable: true },
-  { key: 'duration', className: 'duration-cell', minWidth: 65, defaultWidth: 74, alignment: 'center', resizable: true },
-  { key: 'completed', className: 'completed-cell', minWidth: 72, defaultWidth: 102, alignment: 'center', resizable: true }
+  { key: 'title', className: 'title-cell', minWidth: 96, defaultWidth: 185, alignment: 'left', resizable: true },
+  { key: 'artist', className: 'artist-cell', minWidth: 88, defaultWidth: 124, alignment: 'left', resizable: true },
+  { key: 'album', className: 'album-cell', minWidth: 96, defaultWidth: 119, alignment: 'left', resizable: true },
+  { key: 'status', className: 'status-cell', minWidth: 86, defaultWidth: 105, alignment: 'left', resizable: true },
+  { key: 'duration', className: 'duration-cell', minWidth: 65, defaultWidth: 67, alignment: 'left', resizable: true },
+  { key: 'year', className: 'year-cell', minWidth: 58, defaultWidth: 58, alignment: 'left', resizable: true },
+  { key: 'genre', className: 'genre-cell', minWidth: 72, defaultWidth: 100, alignment: 'left', resizable: true },
+  { key: 'track', className: 'track-cell', minWidth: 61, defaultWidth: 62, alignment: 'left', resizable: true },
+  { key: 'filename', className: 'filename-cell', minWidth: 120, defaultWidth: 178, alignment: 'left', resizable: true },
+  { key: 'completed', className: 'completed-cell', minWidth: 72, defaultWidth: 102, alignment: 'left', resizable: true }
 ]);
 const COLUMN_BY_KEY = new Map(COLUMN_DEFINITIONS.map((column) => [column.key, column]));
-const SELECT_COLUMN_WIDTH = 34;
-const ID_COLUMN_WIDTH = 38;
+const SELECT_COLUMN_WIDTH = 37;
+const ID_COLUMN_WIDTH = 49;
+const ACTIONS_COLUMN_WIDTH = 35;
 const MAX_COLUMN_WIDTH = 1200;
 
 function duration(seconds) {
@@ -40,7 +42,7 @@ export function trackStatusBadge(record) {
 }
 
 export class MusicTable {
-  constructor(viewport, body, onSelection, onActivate) {
+  constructor(viewport, body, onSelection, onActivate, onReveal) {
     this.viewport = viewport;
     this.body = body;
     this.header = viewport.querySelector('.table-header');
@@ -52,8 +54,101 @@ export class MusicTable {
     this.columnWidths = this.loadColumnWidths();
     this.applyColumnWidths();
     this.setupColumnResizing();
+    this.setupTrackMenu(onReveal);
     viewport.addEventListener('scroll', () => this.renderRows());
     new ResizeObserver(() => this.renderRows()).observe(viewport);
+  }
+
+  setupTrackMenu(onReveal) {
+    const menu = document.getElementById('trackMenu');
+    const items = [...menu.querySelectorAll('button')];
+    let fileId;
+    let opener;
+
+    const close = (restoreFocus = false) => {
+      if (menu.hidden) return;
+      menu.hidden = true;
+      if (opener.matches('.row-menu-button')) opener.setAttribute('aria-expanded', 'false');
+      if (restoreFocus) {
+        const row = this.body.querySelector(`[data-id="${CSS.escape(fileId)}"]`);
+        const control = opener.isConnected ? opener : row?.querySelector('.inspect-track');
+        (control || this.viewport).focus({ preventScroll: true });
+      }
+    };
+    this.dismissTrackMenu = close;
+
+    const open = (row, control, x, y) => {
+      this.dismissTrackMenu();
+      fileId = row.dataset.id;
+      opener = control;
+      if (opener.matches('.row-menu-button')) opener.setAttribute('aria-expanded', 'true');
+      document.getElementById('trackMenuSelectLabel').textContent =
+        state.selectedIds.has(fileId) ? 'Deselect track' : 'Select track';
+      menu.hidden = false;
+      const { offsetWidth, offsetHeight } = menu;
+      menu.style.left = `${Math.max(4, Math.min(x, window.innerWidth - offsetWidth - 4))}px`;
+      menu.style.top = `${Math.max(4, Math.min(y, window.innerHeight - offsetHeight - 4))}px`;
+      items[0].focus({ preventScroll: true });
+    };
+
+    this.body.addEventListener('click', (event) => {
+      const trigger = event.target.closest('.row-menu-button');
+      if (!trigger) return;
+      if (!menu.hidden && opener === trigger) {
+        close(true);
+        return;
+      }
+      const { right, bottom } = trigger.getBoundingClientRect();
+      open(trigger.closest('.table-row'), trigger, right, bottom);
+    });
+    this.body.addEventListener('contextmenu', (event) => {
+      const row = event.target.closest('.table-row');
+      if (!row) return;
+      event.preventDefault();
+      const control = event.target.closest('input, button') || row.querySelector('.inspect-track');
+      open(row, control, event.clientX, event.clientY);
+    });
+    this.body.addEventListener('keydown', (event) => {
+      const row = event.target.closest('.table-row');
+      if (!row || (event.key !== 'ContextMenu' && !(event.shiftKey && event.key === 'F10'))) return;
+      event.preventDefault();
+      const { left, bottom } = event.target.getBoundingClientRect();
+      open(row, event.target, left, bottom);
+    });
+    menu.addEventListener('keydown', (event) => {
+      if (event.key === 'Escape' || event.key === 'Tab') {
+        if (event.key === 'Escape') event.preventDefault();
+        close(true);
+        return;
+      }
+      const index = items.indexOf(event.target);
+      const next = {
+        ArrowUp: (index + items.length - 1) % items.length,
+        ArrowDown: (index + 1) % items.length,
+        Home: 0,
+        End: items.length - 1
+      }[event.key];
+      if (next === undefined) return;
+      event.preventDefault();
+      items[next].focus();
+    });
+    const actions = {
+      inspect: (id) => this.onActivate(id),
+      select: (id) => this.toggle(id, !state.selectedIds.has(id)),
+      reveal: onReveal
+    };
+    menu.addEventListener('click', (event) => {
+      const action = event.target.closest('[data-action]')?.dataset.action;
+      if (!action) return;
+      close(true);
+      actions[action](fileId);
+    });
+    document.addEventListener('pointerdown', (event) => {
+      if (!menu.contains(event.target) && !event.target.closest('.row-menu-button')) close();
+    });
+    this.viewport.addEventListener('scroll', () => close(true));
+    window.addEventListener('resize', () => close(true));
+    window.addEventListener('blur', () => close());
   }
 
   loadColumnWidths() {
@@ -79,7 +174,7 @@ export class MusicTable {
 
   updateContentWidth() {
     const width = COLUMN_DEFINITIONS
-      .reduce((total, column) => total + (this.columnWidths[column.key] || column.defaultWidth), SELECT_COLUMN_WIDTH + ID_COLUMN_WIDTH);
+      .reduce((total, column) => total + (this.columnWidths[column.key] || column.defaultWidth), SELECT_COLUMN_WIDTH + ID_COLUMN_WIDTH + ACTIONS_COLUMN_WIDTH);
     this.viewport.style.setProperty('--table-content-width', `${width}px`);
   }
 
@@ -134,6 +229,8 @@ export class MusicTable {
       && derived.records.every((record, index) => record === this.records[index]);
     this.records = derived.records;
     this.recordOffset = derived.page.startIndex;
+    this.viewport.hidden = !this.records.length;
+    document.getElementById('libraryEmpty').hidden = Boolean(this.records.length);
     const rowHeight = this.rowHeight();
     if (canUpdateRow) {
       const row = [...this.body.children].find((element) => element.dataset.id === editedFileId);
@@ -148,7 +245,7 @@ export class MusicTable {
   }
 
   rowHeight() {
-    return Number.parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--height-track-row')) || 46;
+    return Number.parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--height-track-row')) || 34;
   }
 
   renderRows(force = false) {
@@ -159,31 +256,19 @@ export class MusicTable {
     const count = Math.ceil(this.viewport.clientHeight / rowHeight) + this.overscan * 2;
     const end = Math.min(this.records.length, start + count);
     if (!force && this.renderedStart === start && this.renderedEnd === end) return;
+    this.dismissTrackMenu(true);
     this.renderedStart = start;
     this.renderedEnd = end;
     const focused = document.activeElement;
     const focusedId = this.body.contains(focused) ? focused.closest('.table-row')?.dataset.id : null;
     this.body.replaceChildren();
-    if (!this.records.length) {
-      const empty = document.createElement('div'); empty.className = 'empty-state library-empty';
-      const glyph = document.createElement('span'); glyph.className = 'empty-icon'; glyph.append(icon(state.records.length ? 'search' : 'library'));
-      const heading = document.createElement('h2'); heading.textContent = state.records.length ? 'No matching tracks' : 'No tracks to display';
-      const hint = document.createElement('p');
-      hint.textContent = 'Import audio files or a folder to begin.';
-      if (state.records.length) {
-        hint.textContent = state.search || state.listFilter
-          ? 'Try a different search or filter.'
-          : 'Select a different workspace filter.';
-      }
-      empty.append(glyph, heading, hint);
-      this.body.append(empty);
-    }
     const fragment = document.createDocumentFragment();
     for (let index = start; index < end; index += 1) fragment.append(this.row(this.records[index], index, rowHeight));
     this.body.append(fragment);
     if (focusedId) {
       const row = this.body.querySelector(`[data-id="${CSS.escape(focusedId)}"]`);
-      const control = row?.querySelector(focused.matches('input') ? 'input' : '.inspect-track');
+      const selector = focused.matches('input') ? 'input' : focused.matches('.row-menu-button') ? '.row-menu-button' : '.inspect-track';
+      const control = row?.querySelector(selector);
       (control || this.viewport).focus({ preventScroll: true });
     }
   }
@@ -215,37 +300,52 @@ export class MusicTable {
       const cell = document.createElement('div');
       cell.className = `cell ${definition.className} align-${definition.alignment}`; cell.role = 'cell';
       if (definition.key === 'completed') {
+        const done = recordStatus(record, isDirty(record.fileId, record)).done;
+        cell.textContent = done ? 'Yes' : '—';
+        cell.title = done ? record.lastOutputPath || 'Completed' : 'Pending completion';
+      } else if (definition.key === 'status') {
         const badge = trackStatusBadge(record);
         cell.title = badge.classList.contains('done') && record.lastOutputPath
           ? `Completed — ${record.lastOutputPath}` : badge.textContent;
         cell.append(badge);
       } else if (definition.key === 'title') {
-        cell.classList.add('track-cell');
         const thumbnail = document.createElement('span'); thumbnail.className = 'track-thumbnail';
         const staged = state.artworkOperations.get(record.fileId);
         const url = staged?.mode === 'remove' ? '' : staged?.previewDataUrl || record.artwork?.[0]?.previewDataUrl;
         if (url) {
           const image = document.createElement('img'); image.src = url; image.alt = ''; thumbnail.append(image);
         } else thumbnail.append(icon('music'));
-        const text = document.createElement('span'); text.className = 'track-text';
-        const title = document.createElement('strong'); title.textContent = values.title;
-        const filename = document.createElement('small'); filename.textContent = values.filename;
-        text.append(title, filename);
-        cell.append(thumbnail, text);
-        cell.title = `${values.title}\n${values.filename}`;
+        const title = document.createElement('strong'); title.className = 'track-title'; title.textContent = values.title;
+        const inspect = document.createElement('button');
+        inspect.className = 'inspect-track';
+        inspect.type = 'button';
+        inspect.setAttribute('aria-label', `Inspect ${values.title}`);
+        inspect.setAttribute('aria-keyshortcuts', 'Shift+F10');
+        if (state.activeId === record.fileId) inspect.setAttribute('aria-current', 'true');
+        inspect.append(thumbnail, title);
+        cell.append(inspect);
+        cell.title = values.title;
       } else {
         const value = values[definition.key]; cell.title = value;
-        if (definition.key === 'filename') {
-          const inspect = document.createElement('button');
-          inspect.className = 'inspect-track'; inspect.type = 'button';
-          inspect.textContent = value;
-          inspect.setAttribute('aria-label', `Inspect ${value}`);
-          cell.append(inspect);
-        } else cell.textContent = value;
+        cell.textContent = value;
       }
       row.append(cell);
     }
+    const actionCell = document.createElement('div');
+    actionCell.className = 'cell row-actions';
+    actionCell.role = 'cell';
+    const actions = document.createElement('button');
+    actions.className = 'icon-button row-menu-button';
+    actions.type = 'button';
+    actions.setAttribute('aria-label', `Actions for ${values.title}`);
+    actions.setAttribute('aria-haspopup', 'menu');
+    actions.setAttribute('aria-controls', 'trackMenu');
+    actions.setAttribute('aria-expanded', 'false');
+    actions.append(icon('more'));
+    actionCell.append(actions);
+    row.append(actionCell);
     row.addEventListener('click', (event) => {
+      if (event.target.closest('.row-menu-button')) return;
       if (event.shiftKey) this.selectRange(record.fileId, true, !event.metaKey && !event.ctrlKey);
       else if (event.metaKey || event.ctrlKey) this.toggle(record.fileId, !state.selectedIds.has(record.fileId));
       else this.onActivate(record.fileId);
