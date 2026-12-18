@@ -31,7 +31,7 @@ Cấu trúc chứa artifact đã xác minh, với `1.1.0` làm ví dụ.
 
 - Tạo thư mục cho từng đích khi có artifact mới hợp lệ. Giữ tên do Tauri tạo, bao gồm cả tên thư mục bundle `.app`. Không thêm timestamp, `-new`, `-fixed`, `-v2` hoặc `(1)` để phân biệt các lần build.
 - Dùng đúng loại gói cho từng đích. Giữ nguyên cấu trúc của `.app` và các thành phần đi kèm. EXE do NSIS tạo là bộ cài và phải giữ hậu tố `-setup.exe`.
-- Giữ output trung gian tại các vị trí do toolchain quản lý, như `src-tauri/target/` và `.desktop-build/`. Đầu ra phân phối chỉ có TEST và RELEASE. Bản debug phục vụ kiểm thử nội bộ như layout smoke thuộc output trung gian.
+- TEST và bản debug phục vụ kiểm thử nội bộ như layout smoke có thể dùng output trung gian mặc định của toolchain. RELEASE dùng thư mục đóng gói riêng trong `build/release/` theo mục 3. Các file trung gian khác như sidecar đang được tạo vẫn do toolchain quản lý.
 
 ## 2. TEST BUILD — Build sau mỗi lần cập nhật code
 
@@ -45,18 +45,20 @@ Sau mỗi thay đổi code hoặc cấu hình ảnh hưởng ứng dụng, tạo
 
 ## 3. RELEASE BUILD — Clean source và build bản phát hành
 
-Thực hiện RELEASE BUILD khi user yêu cầu clean source và build final, yêu cầu rõ ràng bản final/release hoặc yêu cầu nâng version theo mục 8.4. Workflow này thay thế TEST BUILD cho lượt thực hiện. Mặc định build đủ các đích được hỗ trợ ở mục 1. Nếu user chỉ định đích, áp dụng đúng phạm vi đó.
+Thực hiện RELEASE BUILD khi user yêu cầu “clean source và build final”, yêu cầu rõ ràng bản final/release hoặc yêu cầu nâng version theo mục 8.4. Workflow này thay thế TEST BUILD cho lượt thực hiện. Mặc định build đủ các đích được hỗ trợ ở mục 1. Nếu user chỉ định đích, áp dụng đúng phạm vi đóng gói đó. Quy định trong `AGENTS.md` về dọn TEST, vị trí gói và hồ sơ thử nghiệm, cũng như ký bản cá nhân, được ưu tiên khi `README.md` hướng dẫn khác.
 
-1. Xác định version theo mục 8.4. Nếu đổi version, đồng bộ cấu hình và tài liệu theo mục 8.5.
-2. Clean source trong phạm vi yêu cầu. Dọn report, screenshot, cache, output tạm và artifact TEST không còn cần thiết. Khi nâng version, áp dụng phạm vi dọn ở mục 8.4. Giữ source, cấu hình, lockfile, tài nguyên, script build và dữ liệu người dùng.
-3. Build mới từ source sau khi clean, dùng quy trình Tauri ở mục 2. Với release macOS, dùng cấu hình `src-tauri/tauri.macos.release.conf.json` theo `README.md`. Thực hiện ký và notarize gói macOS hoặc ký bộ cài Windows theo hướng dẫn trong `README.md` khi phân phối ra ngoài. Ghi rõ trạng thái ký và notarization khi báo cáo.
-4. Xác minh bộ gói mới trước khi đưa vào `build/release/<os>/<arch>/<version>/`. Chỉ thay artifact RELEASE cùng đích và version sau khi bộ gói mới hợp lệ. Giữ các bản RELEASE của version khác, trừ khi user yêu cầu xóa.
-5. Kiểm tra cài đặt hoặc khởi chạy nếu môi trường cho phép và báo cáo theo mục 7. Bản RELEASE phải được build lại. Đổi tên hoặc chuyển vị trí artifact TEST cũ không đáp ứng yêu cầu RELEASE.
+1. Xác định version theo mục 8.4. Nếu đổi version, đồng bộ cấu hình và tài liệu theo mục 8.5 rồi dùng tên thư mục theo mục 8.6.
+2. Trước khi build, dọn toàn bộ cây `build/test/`, gồm mọi artifact, file và thư mục do kiểm thử sinh ra ở tất cả hệ điều hành, kiến trúc và version, kể cả khi chỉ build một đích. Chuyển hồ sơ runtime cũ cần giữ ra ngoài cây này theo mục 4 trước khi dọn. Dọn thêm report, screenshot, cache và output build tạm trong phạm vi yêu cầu, gồm các bundle cũ do Tauri tạo trong `src-tauri/target/release/bundle/`. Giữ source, cấu hình, lockfile, tài nguyên, script build và các bản RELEASE hiện có.
+3. Tạo thư mục làm việc mới cho từng lượt đóng gói và từng đích bên dưới `build/release/.staging/`. Đặt `CARGO_TARGET_DIR` riêng cho lệnh build thành đường dẫn tuyệt đối đến thư mục đó để Tauri sinh gói final trong vùng `build/release/`. Lấy các gói mới từ thư mục `bundle/` dưới output `release/` mà Tauri báo trong lượt build, bao gồm thư mục target triple nếu có. Lượt RELEASE phải dùng đường dẫn này thay cho `src-tauri/target/release/bundle/`, kể cả các thư mục con `macos/` và `dmg/`. [Cấu hình output của Cargo](https://doc.rust-lang.org/cargo/reference/environment-variables.html)
+4. Build mới từ source bằng lệnh native ở mục 2. Tagify dùng cá nhân. Với macOS, dùng cấu hình Tauri mặc định để ký ad-hoc và giữ `hardenedRuntime: false` cho worker nạp Python. Chạy lệnh mà không truyền overlay `src-tauri/tauri.macos.release.conf.json` hay các biến môi trường dành cho chứng chỉ Apple và notarization. Build cá nhân bỏ bước tìm, sử dụng hoặc kiểm tra **Developer ID Application**, cùng với notarization trên macOS và Authenticode trên Windows.
+5. Xác minh version, định dạng, kiến trúc, kích thước và hai sidecar của các gói vừa build. Chạy kiểm thử sidecar đóng gói và kiểm tra cài đặt hoặc khởi chạy với profile riêng nếu có môi trường phù hợp. Sau khi xác minh, đưa bộ gói vào đúng `build/release/<os>/<arch>/<version>/`, giữ tên và cấu trúc Tauri tạo. Chỉ thay artifact RELEASE cùng đích và version sau khi bộ gói mới hợp lệ. Giữ các bản RELEASE của version khác, trừ khi user yêu cầu xóa.
+6. Khi kết thúc lượt build, kể cả khi lỗi, dọn thư mục làm việc của lượt đó dưới `build/release/.staging/` và xác nhận `build/test/` đã được dọn hết. Báo cáo các gói final mới, kết quả kiểm tra và blocker theo từng đích ở mục 7. Nếu thiếu môi trường native cho một đích, hoàn thành các đích còn lại.
 
 ## 4. Dữ liệu ứng dụng và hồ sơ chạy thử
 
 - Giữ vị trí profile hiện có của ứng dụng theo Tauri. Mặc định bản đóng gói dùng `%APPDATA%\com.musicmetadataeditor.tauri` trên Windows và `~/Library/Application Support/com.musicmetadataeditor.tauri` trên macOS. Di chuyển gói build hoặc thay version không đổi đường dẫn profile mặc định.
-- Khi kiểm tra khởi chạy bản TEST hoặc RELEASE, đặt `MUSIC_METADATA_DATA_DIR` thành đường dẫn tuyệt đối đến thư mục `data/` dành riêng cho kiểm thử và dùng `MUSIC_METADATA_WEBVIEW_EPHEMERAL=1` khi cần WebView tạm. Có thể dùng `build/test/<os>/<arch>/data/` cho hồ sơ kiểm thử dùng lại giữa các version.
+- Khi kiểm tra khởi chạy bản TEST hoặc RELEASE, đặt `MUSIC_METADATA_DATA_DIR` thành đường dẫn tuyệt đối đến thư mục `data/` dành riêng cho kiểm thử và dùng `MUSIC_METADATA_WEBVIEW_EPHEMERAL=1` khi cần WebView tạm. Đặt hồ sơ thử nghiệm ngoài cây `build/`, ví dụ `~/Library/Application Support/Tagify Build Checks/<arch>/data/` trên macOS hoặc `%LOCALAPPDATA%\Tagify Build Checks\x64\data\` trên Windows.
+- Nếu `build/test/` còn hồ sơ runtime từ quy trình cũ, chuyển các hồ sơ cần bảo toàn sang vị trí dành riêng cho kiểm thử trên cùng máy trước khi dọn. Giữ nội dung hồ sơ và xử lý tên trùng trước khi chuyển để bảo vệ dữ liệu tại đích.
 - Giữ dữ liệu runtime ngoài bộ cài, `.app`, `.dmg` và thư mục artifact theo version. Không đóng gói, commit, tự sao chép hoặc đồng bộ dữ liệu người dùng giữa các môi trường.
 - Tiếp tục sử dụng dữ liệu đã có tại profile được chọn. Nếu không thể truy cập hoặc tạo profile, báo lỗi rõ ràng. Không âm thầm chuyển sang profile khác hoặc làm suy yếu bảo mật lưu trữ.
 - Bảo vệ mọi profile và thư mục `data/` khi clean, build, rebuild hoặc thay artifact.
@@ -73,8 +75,8 @@ Thực hiện RELEASE BUILD khi user yêu cầu clean source và build final, y�
 | --- | --- | --- |
 | Fix bug, cập nhật code hoặc cấu hình ứng dụng | TEST BUILD | `build/test/<os>/<arch>/<version>/` |
 | Cập nhật UI hoặc phát triển tính năng | TEST BUILD | `build/test/<os>/<arch>/<version>/` |
-| Clean source và build final, hoặc yêu cầu build final/release | RELEASE BUILD | `build/release/<os>/<arch>/<version>/` |
-| Nâng version | RELEASE BUILD sau khi dọn output tạm và artifact TEST cũ | `build/release/<os>/<arch>/<version>/` |
+| Clean source và build final, hoặc yêu cầu build final/release | RELEASE BUILD sau khi dọn toàn bộ `build/test/` | `build/release/<os>/<arch>/<version>/` |
+| Nâng version | RELEASE BUILD sau khi dọn toàn bộ `build/test/` và output tạm | `build/release/<os>/<arch>/<version>/` theo version mới |
 | Chỉ phân tích, tư vấn hoặc sửa tài liệu không ảnh hưởng ứng dụng | Không bắt buộc build | — |
 
 Khi một yêu cầu có cả thay đổi code và chỉ định build final, ưu tiên RELEASE BUILD. Chỉ tạo cả hai loại khi user yêu cầu rõ ràng.
@@ -86,6 +88,7 @@ Khi một yêu cầu có cả thay đổi code và chỉ định build final, ư
 - [ ] Đã kiểm tra kích thước, cấu trúc gói và sự có mặt của các sidecar. Kết quả hiện tại chỉ tính artifact tạo từ lần build này.
 - [ ] Đã kiểm tra cài đặt hoặc khởi chạy và việc tạo hoặc sử dụng profile riêng trên những đích có môi trường phù hợp. Ghi rõ các bước chưa thể kiểm tra.
 - [ ] Dữ liệu người dùng được bảo vệ trong quá trình clean, đóng gói và chạy thử.
+- [ ] Với RELEASE, đã dọn toàn bộ `build/test/` và thư mục làm việc của lượt build. Gói final hợp lệ nằm trong `build/release/<os>/<arch>/<version>/` với version khớp với source và metadata gói.
 - [ ] Đã báo cáo kết quả theo từng đích, bao gồm đường dẫn thực tế và blocker nếu có đích chưa hoàn thành.
 
 Mẫu báo cáo cho từng đích.
@@ -162,7 +165,7 @@ Ví dụ vòng đời của version
 - Chỉ tăng version khi người dùng yêu cầu hoặc quy trình release hiện hành có yêu cầu tăng version. Mặc định dùng version hiện hành khi fix bug, cập nhật tính năng hoặc tạo TEST BUILD.
 - Nếu người dùng chỉ định rõ version đích, ưu tiên version đó với điều kiện đáp ứng mục 8.1. Trong các trường hợp tăng version còn lại, áp dụng mục 8.2 và không bỏ qua version trung gian.
 - Không tự ý tăng `MAJOR` hoặc `MINOR` dựa trên mức độ thay đổi của source code.
-- Khi người dùng yêu cầu nâng version, áp dụng RELEASE BUILD theo mục 3. Dọn toàn bộ output tạm và các artifact TEST cũ ở mọi version, hệ điều hành và kiến trúc, kể cả artifact còn lại ở thư mục `test/` cũ. Bảo vệ dữ liệu người dùng và các artifact RELEASE hiện có. Sau khi clean và đồng bộ version, build mới cho các đích trong phạm vi yêu cầu.
+- Khi người dùng yêu cầu nâng version, áp dụng RELEASE BUILD theo mục 3. Dọn cả artifact còn lại ở thư mục `test/` cũ. Sau khi clean và đồng bộ version, build mới cho các đích trong phạm vi yêu cầu.
 
 ### 8.5. Đồng bộ version
 
@@ -174,3 +177,8 @@ Kiểm tra tính nhất quán giữa các cấu hình version đang dùng. Mỗi
 - Cấu hình build, metadata gói phát hành và thư mục artifact theo version.
 
 Chỉ cập nhật version của Tagify. Không đổi version thư viện hoặc dependency. Đặt artifact vào thư mục TEST hoặc RELEASE theo mục 1 và giữ tên gói do Tauri tạo.
+
+### 8.6. Tên thư mục RELEASE theo version
+
+- Lấy `<version>` trong `build/release/<os>/<arch>/<version>/` từ version Tagify đã đồng bộ theo mục 8.5. Đối chiếu giá trị này với metadata của gói vừa build trước khi đưa vào thư mục final. Áp dụng cùng quy tắc cho macOS arm64, macOS x64 và Windows x64.
+- Khi nâng Tagify từ `1.0.1` lên `1.0.2`, lưu bộ gói macOS arm64 mới vào `build/release/macos/arm64/1.0.2/`. Khi nâng từ `1.0.9` lên `1.1.0`, lưu bộ gói mới vào `build/release/macos/arm64/1.1.0/`. Giữ nguyên tên và nội dung của các thư mục bản đã phát hành. Nếu build lại cùng version, áp dụng điều kiện thay artifact ở mục 3.
