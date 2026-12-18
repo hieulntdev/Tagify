@@ -5,7 +5,7 @@
 - Áp dụng cho toàn bộ repository Tagify và mọi module. `rootfolder` là thư mục gốc của repository.
 - Giữ nguyên logic nghiệp vụ và hành vi ngoài phạm vi yêu cầu. Không đổi kiến trúc, framework hoặc dependency chỉ để đổi vị trí output.
 - Kiểm tra tính nhất quán của version theo mục 8 trước khi build. TEST và RELEASE dùng chung source và quy trình đóng gói Tauri.
-- Đóng gói trên máy hoặc runner đúng hệ điều hành và kiến trúc đích, với cả hai sidecar `music-backend` và `metadata-worker` cùng kiến trúc. Ma trận hiện tại lấy theo `.github/workflows/desktop.yml`.
+- Đóng gói trên máy hoặc runner đúng hệ điều hành và kiến trúc đích trong bảng dưới đây, với cả hai sidecar `music-backend` và `metadata-worker` cùng kiến trúc.
 
 | Hệ điều hành | Kiến trúc | Định dạng artifact |
 | --- | --- | --- |
@@ -38,7 +38,7 @@ Cấu trúc chứa artifact đã xác minh, với `1.1.0` làm ví dụ.
 Sau mỗi thay đổi code hoặc cấu hình ảnh hưởng ứng dụng, tạo TEST BUILD từ source mới nhất cho các đích ở mục 1. Nếu user chỉ định hệ điều hành hoặc kiến trúc, áp dụng đúng phạm vi đó. Nếu lượt thực hiện thuộc workflow RELEASE, áp dụng mục 3.
 
 1. Kiểm tra version hiện hành và chạy các kiểm tra phù hợp với thay đổi, ví dụ compile hoặc test liên quan.
-2. Dùng lệnh tương ứng từ `README.md` và workflow hiện tại. Trên Windows x64 chạy `npm run build -- --bundles nsis,msi -- --locked`. Trên từng kiến trúc macOS chạy `npm run build -- --bundles app,dmg -- --locked`.
+2. Dùng lệnh tương ứng từ `README.md`. Trên Windows x64 chạy `npm run build -- --bundles nsis,msi -- --locked`. Trên từng kiến trúc macOS chạy `npm run build -- --bundles app,dmg -- --locked`.
 3. Xác minh các gói mới trong thư mục bundle của Tauri, mặc định là `src-tauri/target/release/bundle/`, rồi đưa vào `build/test/<os>/<arch>/<version>/`. Chỉ thay artifact TEST cùng đích và version khi bộ gói mới đã build thành công và được kiểm tra. Bảo vệ các bản RELEASE trong suốt workflow TEST.
 4. Kiểm tra khởi chạy với hồ sơ riêng theo mục 4 nếu có môi trường phù hợp. Báo cáo version, artifact và kết quả kiểm tra theo từng đích.
 5. Nếu một đích gặp lỗi hoặc thiếu môi trường native phù hợp, hoàn thành các đích còn lại và báo blocker cụ thể. Artifact cũ không được tính vào kết quả lần build hiện tại.

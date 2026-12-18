@@ -88,7 +88,7 @@ npm run build -- --bundles app,dmg -- --locked
 npm run build -- --bundles nsis,msi -- --locked
 ```
 
-Tauri creates packages under `src-tauri/target/release/bundle`. The default macOS configuration uses ad-hoc signing for local tests. Place verified test packages in `build/test/<os>/<arch>/<version>/` and retain the original bundle names. The [native desktop workflow](.github/workflows/desktop.yml) builds all three targets and uploads the DMG and Windows installers to the workflow run.
+Tauri creates packages under `src-tauri/target/release/bundle`. The default macOS configuration uses ad-hoc signing for local tests. Place verified test packages in `build/test/<os>/<arch>/<version>/` and retain the original bundle names.
 
 The packages ship both backend executables. End users need the system WebView. macOS builds target macOS 13.5 and later with WKWebView. Supported Windows 10/11 versions use the Evergreen WebView2 Runtime, which the installer can fetch if needed. `fpcalc` remains optional. Portable Windows distribution would require the app plus both sidecar executables and a preinstalled compatible WebView2. Windows ARM64 requires native ARM64 Node, Rust, Python, and PyInstaller support, plus native verification. Separate macOS bundles avoid mixing incompatible architectures in the Node/Python sidecars.
 
@@ -101,8 +101,6 @@ npm run build -- --bundles app,dmg --config src-tauri/tauri.macos.release.conf.j
 ```
 
 Place verified release packages in `build/release/<os>/<arch>/<version>/` with their original names. Verify the app and both sidecars on the target architecture, run the packaged backend test, and launch with a separate test profile before replacing an existing package of the same version. [Build and cleanup rules](AGENTS.md)
-
-The native desktop workflow accepts the manual `release` option to use the macOS release configuration and verify the Windows installers on their native runner. The macOS runner needs a Developer ID Application identity for the bundled worker to pass verification.
 
 For installation, open the DMG on macOS and drag the app to Applications. On Windows x64, run the NSIS `-setup.exe` or the WiX `.msi` installer.
 
