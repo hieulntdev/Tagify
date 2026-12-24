@@ -4,12 +4,14 @@ const { setTimeout: delay } = require('node:timers/promises');
 const { similarity } = require('./musicbrainz.service');
 const { parseFilename } = require('./filename-query');
 
+const DURATION_MATCH_WINDOW = 30;
+
 function cleanString(value) {
   return typeof value === 'string' && value.trim() ? value.trim() : null;
 }
 
 function cleanNumber(value) {
-  if (value === null || value === undefined || value === '') return null;
+  if (typeof value !== 'number' && (typeof value !== 'string' || !value.trim())) return null;
   const number = Number(value);
   return Number.isFinite(number) && number >= 0 ? number : null;
 }
@@ -18,6 +20,10 @@ function artists(value) {
   if (Array.isArray(value)) return value.map(cleanString).filter(Boolean);
   const single = cleanString(value);
   return single ? [single] : [];
+}
+
+function candidateIndex(value) {
+  return typeof value === 'string' && !/^\d+$/u.test(value.trim()) ? null : cleanNumber(value);
 }
 
 function normalizeCandidate(input, trackId, provider) {
@@ -30,14 +36,22 @@ function normalizeCandidate(input, trackId, provider) {
     title: cleanString(input?.title),
     artist: artists(input?.artist),
     album: cleanString(input?.album),
+    albumArtist: artists(input?.albumArtist),
     duration: cleanNumber(input?.duration ?? input?.durationSeconds),
     releaseDate: cleanString(input?.releaseDate ?? input?.date),
-    trackNumber: cleanNumber(input?.trackNumber),
-    discNumber: cleanNumber(input?.discNumber),
+    trackNumber: candidateIndex(input?.trackNumber),
+    trackTotal: candidateIndex(input?.trackTotal),
+    discNumber: candidateIndex(input?.discNumber),
+    discTotal: candidateIndex(input?.discTotal),
     genre: cleanString(input?.genre),
+    genres: artists(input?.genre),
+    composer: artists(input?.composer),
+    comment: cleanString(input?.comment),
     artworkUrl: cleanString(input?.artworkUrl),
     releaseId: cleanString(input?.releaseId),
+    musicBrainzReleaseId: cleanString(input?.musicBrainzReleaseId),
     musicBrainzRecordingId: cleanString(input?.musicBrainzRecordingId),
+    musicBrainzArtistId: cleanString(input?.musicBrainzArtistId),
     providerConfidence: cleanNumber(input?.providerConfidence),
     matchScore: null,
     provenance: [{ source: provider.displayName, sourceId }]
@@ -61,7 +75,7 @@ function calculateMatchScore(record, candidate, options = {}) {
   const remoteDuration = cleanNumber(candidate?.duration);
   if (localDuration !== null && remoteDuration !== null && localDuration > 0 && remoteDuration > 0) {
     const difference = Math.abs(localDuration - remoteDuration);
-    parts.push([Math.max(0, 1 - difference / 30), 15]);
+    parts.push([Math.max(0, 1 - difference / DURATION_MATCH_WINDOW), 15]);
   }
   const localTrack = cleanNumber(metadata.trackNumber);
   const remoteTrack = cleanNumber(candidate?.trackNumber);
@@ -120,32 +134,34 @@ class HttpMetadataProvider {
 
   requestJson(url, { signal, headers = {} } = {}) {
     const task = this.queue.then(async () => {
-      const wait = Math.max(0, this.minInterval - (Date.now() - this.lastRequest));
-      if (wait) await delay(wait, undefined, { signal });
       let lastError;
       for (let attempt = 0; attempt <= this.retries; attempt += 1) {
+        const backoff = attempt ? 500 * (2 ** (attempt - 1)) : 0;
+        const wait = Math.max(backoff, this.minInterval - (Date.now() - this.lastRequest));
+        if (wait) await delay(wait, undefined, { signal });
+        signal?.throwIfAborted();
         try {
           this.lastRequest = Date.now();
           const timeout = AbortSignal.timeout(this.timeout);
           const combined = signal ? AbortSignal.any([signal, timeout]) : timeout;
           const response = await this.fetchImpl(url, { signal: combined, headers: { Accept: 'application/json', ...headers } });
-          if (response.ok) return response.json();
+          if (response.ok) return await response.json();
           const error = new Error(`${this.displayName} returned HTTP ${response.status}.`);
           error.code = response.status === 429 ? 'RATE_LIMIT' : response.status >= 500 ? 'PROVIDER_UNAVAILABLE' : 'NETWORK_ERROR';
           if (response.status !== 429 && response.status < 500) throw error;
-          lastError = error?.name === 'TimeoutError'
-            ? Object.assign(new Error(`${this.displayName} request timed out.`), { code: 'PROVIDER_TIMEOUT' })
-            : error;
+          lastError = error;
         } catch (error) {
           if (signal?.aborted) throw error;
           lastError = error;
           if (error?.code === 'NETWORK_ERROR') throw error;
         }
-        if (attempt < this.retries) await delay(500 * (2 ** attempt), undefined, { signal });
       }
       const error = lastError || new Error(`${this.displayName} request failed.`);
-      if (!error.code) error.code = error?.name === 'TimeoutError' ? 'PROVIDER_TIMEOUT' : 'PROVIDER_UNAVAILABLE';
-      throw error;
+      if (typeof error.code === 'string') throw error;
+      const timedOut = error.name === 'TimeoutError';
+      throw Object.assign(new Error(timedOut ? `${this.displayName} request timed out.` : error.message, { cause: error }), {
+        code: timedOut ? 'PROVIDER_TIMEOUT' : 'PROVIDER_UNAVAILABLE'
+      });
     });
     this.queue = task.catch(() => {});
     return task;
@@ -181,7 +197,8 @@ class ITunesProvider extends HttpMetadataProvider {
     return (Array.isArray(data?.results) ? data.results : []).map((item) => ({
       sourceId: String(item.trackId || ''), title: item.trackName, artist: item.artistName,
       album: item.collectionName, duration: Number(item.trackTimeMillis) / 1000,
-      releaseDate: item.releaseDate, trackNumber: item.trackNumber, discNumber: item.discNumber,
+      releaseDate: item.releaseDate, trackNumber: item.trackNumber, trackTotal: item.trackCount,
+      discNumber: item.discNumber, discTotal: item.discCount,
       genre: item.primaryGenreName, artworkUrl: item.artworkUrl100
     }));
   }
@@ -250,6 +267,8 @@ class MetadataMatchService {
       new DiscogsProvider(this.getSettings)
     ];
     this.searchCache = new Map();
+    this.pendingSearches = new Map();
+    this.failedSearches = new WeakMap();
   }
 
   providerStatuses() {
@@ -265,7 +284,40 @@ class MetadataMatchService {
     return statuses;
   }
 
-  async searchTrack(record, { signal } = {}) {
+  async searchProvider(provider, plan, signal) {
+    const { title, artist, album } = plan.metadata;
+    const key = JSON.stringify([provider.providerId, title || '', artists(artist).join(' '), album || '']);
+    signal?.throwIfAborted();
+    const cached = this.searchCache.get(key);
+    if (cached && Date.now() - cached.time < 10 * 60 * 1000) return cached.value;
+    const failures = signal && (this.failedSearches.get(signal) || new Map());
+    if (failures) {
+      this.failedSearches.set(signal, failures);
+      const recent = failures.get(key);
+      if (recent && Date.now() - recent.time < 10000) throw recent.error;
+    }
+    const pending = this.pendingSearches.get(key);
+    if (pending && pending.signal === signal) return pending.request;
+    const request = provider.searchTrack(plan.record, { signal });
+    this.pendingSearches.set(key, { signal, request });
+    try {
+      const values = await request;
+      signal?.throwIfAborted();
+      this.searchCache.set(key, { time: Date.now(), value: values });
+      if (this.searchCache.size > 300) this.searchCache.delete(this.searchCache.keys().next().value);
+      return values;
+    } catch (error) {
+      if (failures && !signal.aborted) {
+        failures.set(key, { time: Date.now(), error });
+        if (failures.size > 300) failures.delete(failures.keys().next().value);
+      }
+      throw error;
+    } finally {
+      if (this.pendingSearches.get(key)?.request === request) this.pendingSearches.delete(key);
+    }
+  }
+
+  async searchTrack(record, { signal, keepProviderCandidates = false } = {}) {
     const trackId = String(record?.fileId || '');
     const metadataTitle = cleanString(record?.metadata?.title);
     const filenameFallback = metadataTitle ? null : parseFilename(record?.absolutePath);
@@ -279,15 +331,7 @@ class MetadataMatchService {
       let lastError;
       for (const plan of plans) {
         try {
-          const cacheKey = `${provider.providerId}:${comparable(plan.metadata.title)}:${comparable(artists(plan.metadata.artist).join(' '))}:${comparable(plan.metadata.album)}`;
-          const cached = this.searchCache.get(cacheKey);
-          let values;
-          if (cached && Date.now() - cached.time < 10 * 60 * 1000) values = cached.value;
-          else {
-            values = await provider.searchTrack(plan.record, { signal });
-            this.searchCache.set(cacheKey, { time: Date.now(), value: values });
-            if (this.searchCache.size > 300) this.searchCache.delete(this.searchCache.keys().next().value);
-          }
+          const values = await this.searchProvider(provider, plan, signal);
           successfulQuery = true;
           raw.push(...values);
         } catch (error) {
@@ -316,7 +360,7 @@ class MetadataMatchService {
     });
     return {
       fileId: trackId,
-      candidates: mergeCandidates(candidates),
+      candidates: keepProviderCandidates ? candidates : mergeCandidates(candidates),
       providerErrors,
       providerCount: available.length,
       matchBasis: filenameFallback ? 'filename' : 'metadata',
@@ -354,5 +398,5 @@ function classifyMatchResult(result) {
 
 module.exports = {
   MetadataMatchService, MusicBrainzProvider, ITunesProvider, DeezerProvider, DiscogsProvider,
-  normalizeCandidate, calculateMatchScore, mergeCandidates, classifyMatchResult
+  normalizeCandidate, calculateMatchScore, mergeCandidates, classifyMatchResult, comparable, DURATION_MATCH_WINDOW
 };

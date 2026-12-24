@@ -53,6 +53,7 @@ Object.defineProperty(window, 'musicApp', { value: Object.freeze({
     save: (previewId) => invoke('batch:save', { previewId })
   }),
   artwork: Object.freeze({
+    thumbnail: (fileId, imageHash) => invoke('artwork:thumbnail', { fileId, imageHash }),
     pick: () => invoke('artwork:pick'),
     stageRemote: (url) => invoke('artwork:stage-remote', { url })
   }),
@@ -62,7 +63,9 @@ Object.defineProperty(window, 'musicApp', { value: Object.freeze({
   }),
   match: Object.freeze({
     search: (request) => invoke('match:search', request),
-    startBatch: (fileIds) => invoke('match:batch-start', { fileIds }),
+    startBatch: (fileIds, mode) => invoke('match:batch-start', { fileIds, mode }),
+    onDraftProposal: (handler) => subscribe('match:draft-proposal', handler),
+    acknowledgeDraft: (result) => invoke('match:draft-result', result),
     fingerprint: (fileId) => invoke('match:fingerprint', { fileId }),
     coverUrl: (releaseId) => invoke('match:cover-url', { releaseId })
   }),

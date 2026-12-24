@@ -1,6 +1,7 @@
 import base64
 import errno
 import hashlib
+import io
 import json
 import os
 import shutil
@@ -11,6 +12,8 @@ import unittest
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from unittest import mock
+
+from PIL import Image
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -353,6 +356,14 @@ class FormatRegressionTests(unittest.TestCase):
                 self.assertEqual(actual["syncedLyrics"], synced)
                 self.assertEqual(audio_payload_digest(str(output), "FLAC"), original_payload)
 
+    def test_grid_thumbnail_is_small_and_rejects_corrupt_images(self):
+        data = io.BytesIO()
+        Image.new("RGB", (2400, 1200), "red").save(data, format="JPEG")
+        url = formats.thumbnail_data_url(data.getvalue())
+        with Image.open(io.BytesIO(base64.b64decode(url.split(",")[1]))) as thumbnail:
+            self.assertEqual(thumbnail.size, (64, 32))
+        self.assertIsNone(formats.thumbnail_data_url(b"\x89PNG\r\n\x1a\ninvalid"))
+
     def test_artwork_replace_and_remove_preserve_every_writable_family(self):
         with tempfile.TemporaryDirectory() as folder:
             artwork = Path(folder) / "cover.png"
@@ -368,6 +379,11 @@ class FormatRegressionTests(unittest.TestCase):
                     source = Path(folder) / f"source-{index}" / f"source{extension}"; source.parent.mkdir()
                     self.generate(source, codec, extra)
                     formats._write_metadata_in_place(str(source), {}, {"mode": "replace", "path": str(artwork)})
+                    scanned = read_metadata(str(source), include_artwork=False)["artwork"][0]
+                    self.assertNotIn("previewDataUrl", scanned)
+                    thumbnail = formats.artwork_thumbnail(str(source), scanned["imageHash"])
+                    self.assertTrue(thumbnail.startswith("data:image/png;base64,"))
+                    self.assertIsNone(formats.artwork_thumbnail(str(source), "stale"))
                     before = audio_payload_digest(str(source), family)
                     replaced_path = self.output_path(folder, source, f"replaced-{index}{extension}")
                     replaced = write_metadata(str(source), str(replaced_path), {}, {"mode": "replace", "path": str(artwork)})
@@ -375,6 +391,7 @@ class FormatRegressionTests(unittest.TestCase):
                     removed_path = self.output_path(folder, source, f"removed-{index}{extension}")
                     removed = write_metadata(str(source), str(removed_path), {}, {"mode": "remove"})
                     self.assertEqual(removed["artwork"], [])
+                    self.assertIsNone(formats.artwork_thumbnail(str(removed_path), scanned["imageHash"]))
                     self.assertEqual(audio_payload_digest(str(removed_path), family), before)
 
     def test_failures_leave_source_and_output_untouched_and_clean_temporary_files(self):

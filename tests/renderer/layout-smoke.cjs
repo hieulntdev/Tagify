@@ -274,7 +274,30 @@ async function runLayoutSmokeTest({ evaluate, resize, capture }) {
       selections: new Map([['layout-smoke-track', { candidate: primaryCandidate, fields: new Set(['title', 'artist', 'album']) }]]),
       applied: new Set(), statuses: { 'layout-smoke-track': 'matched' }
     };
-    document.getElementById('matchButton').click();
+    const matchButton = document.getElementById('matchButton');
+    const matchMenu = document.getElementById('matchMenu');
+    const manualMatch = document.getElementById('manualMatch');
+    const autoApplyMatch = document.getElementById('autoApplyMatch');
+    const verifyMatchMenu = () => {
+      matchButton.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true }));
+      const menuBox = matchMenu.getBoundingClientRect();
+      const labels = manualMatch.textContent.trim() === 'Manual Match Review' &&
+        autoApplyMatch.textContent.trim() === 'Auto Apply Best Match';
+      const fits = !matchMenu.hidden && menuBox.width > 0 && menuBox.left >= 0 &&
+        menuBox.right <= innerWidth && menuBox.bottom <= innerHeight;
+      const focused = document.activeElement === manualMatch;
+      manualMatch.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true }));
+      const canSelectAuto = document.activeElement === autoApplyMatch;
+      autoApplyMatch.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+      return labels && fits && focused && canSelectAuto && matchMenu.hidden && document.activeElement === matchButton;
+    };
+    const matchMenuFirstTheme = verifyMatchMenu();
+    const firstMatchMenuColor = getComputedStyle(matchMenu).backgroundColor;
+    themeButton.click();
+    const matchMenuSecondTheme = verifyMatchMenu() && getComputedStyle(matchMenu).backgroundColor !== firstMatchMenuColor;
+    themeButton.click();
+    matchButton.click();
+    manualMatch.click();
     await new Promise((resolve) => setTimeout(resolve, 0));
     const singleCandidateRendered = matchDialog.querySelectorAll('.candidate').length === 1;
     state.matchReview.results.get('layout-smoke-track').candidates.push(alternateCandidate);
@@ -464,7 +487,7 @@ async function runLayoutSmokeTest({ evaluate, resize, capture }) {
       issuesReset: state.issues.length === 0 && document.getElementById('issueBadge').textContent === '(0)',
       themePreserved: root.dataset.theme === originalTheme
     };
-    return { switchedTheme, restoredTheme, headerSettingsOpens, horizontalGrid, inspectorScroll, inspectorKeyboard, trackMenu, keyboardFocus, batchModal, activity, matchReview, previewLayout, lyricsLayout, lyricsReviewLayout, clear };
+    return { switchedTheme, restoredTheme, headerSettingsOpens, horizontalGrid, inspectorScroll, inspectorKeyboard, trackMenu, keyboardFocus, batchModal, activity, matchMenuFirstTheme, matchMenuSecondTheme, matchReview, previewLayout, lyricsLayout, lyricsReviewLayout, clear };
   })()`);
   const virtualization = await evaluate(`(async () => {
     const { state } = await import('./state/app-state.js');
@@ -485,6 +508,7 @@ async function runLayoutSmokeTest({ evaluate, resize, capture }) {
       || !result.editorTabsOneRow || !result.removedUiAbsent
       || result.tabScroll.some((tab) => !tab.reachesEnd || !tab.lastControlVisible))
     || !interactions.switchedTheme || !interactions.restoredTheme || !interactions.headerSettingsOpens || !interactions.inspectorKeyboard
+    || !interactions.matchMenuFirstTheme || !interactions.matchMenuSecondTheme
     || Object.values(interactions.trackMenu).some((value) => !value)
     || Object.values(interactions.horizontalGrid).some((value) => !value)
     || Object.values(interactions.inspectorScroll).some((value) => !value)

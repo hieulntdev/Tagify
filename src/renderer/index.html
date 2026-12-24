@@ -47,7 +47,7 @@
           <div class="toolbar" role="group" aria-label="Selection actions">
             <span class="muted selection-count" id="librarySelection">0 checked</span>
             <button class="button ghost" id="batchButton" disabled><span data-icon="batch" aria-hidden="true"></span>Batch edit</button>
-            <button class="button ghost" id="matchButton" disabled><span data-icon="match" aria-hidden="true"></span>Auto Match</button>
+            <button class="button ghost" id="matchButton" type="button" aria-controls="matchMenu" aria-haspopup="menu" aria-expanded="false" disabled><span data-icon="match" aria-hidden="true"></span>Auto Match<span data-icon="down" aria-hidden="true"></span></button>
             <button class="icon-button" id="selectionButton" type="button" aria-label="More selection actions" aria-controls="selectionMenu" aria-haspopup="menu" aria-expanded="false" title="More selection actions"><span data-icon="more" aria-hidden="true"></span></button>
           </div>
         </div>
@@ -194,7 +194,7 @@
           <div class="activity-tabs"><div role="group" aria-label="Activity views"><button class="activity-tab selected" data-activity="jobs" aria-pressed="true"><span data-icon="job" aria-hidden="true"></span>Jobs <span id="jobBadge">(0)</span></button><button class="activity-tab" data-activity="logs" aria-pressed="false"><span data-icon="log" aria-hidden="true"></span>Logs</button><button class="activity-tab" data-activity="issues" aria-pressed="false"><span data-icon="issue" aria-hidden="true"></span>Issues <span id="issueBadge">(0)</span></button></div><button class="icon-button collapse-button" id="collapseActivity" type="button" aria-label="Collapse activity panel" aria-controls="activityPanel" title="Collapse activity panel"><span data-icon="down" aria-hidden="true"></span></button></div>
           <div class="activity-content" id="activityContent">
             <section class="activity-page selected" data-activity-page="jobs">
-              <div class="job-status"><div class="job-main"><div class="status-row"><strong id="jobTitle">Ready</strong><span id="jobProgressText">0 / 0 tracks</span></div><progress id="jobProgress" max="100" value="0" aria-label="Current job progress"></progress><div class="status-row muted"><span id="jobCurrent">No active operation.</span><span id="jobTiming"></span></div></div><button class="button destructive" id="cancelJob" disabled><span data-icon="close" aria-hidden="true"></span>Cancel Pending</button><div class="result-counters"><div><span class="status-dot saved"></span><small id="savedLabel">Saved</small><strong id="savedCount">0</strong></div><div><span class="status-dot skipped"></span><small id="skippedLabel">Skipped</small><strong id="skippedCount">0</strong></div><div><span class="status-dot failed"></span><small>Failed</small><strong id="failedCount">0</strong></div><div><span class="status-dot conflict"></span><small id="conflictLabel">Conflict</small><strong id="jobConflictCount">0</strong></div></div></div>
+              <div class="job-status"><div class="job-main"><div class="status-row"><strong id="jobTitle">Ready</strong><span id="jobProgressText">0 / 0 tracks</span></div><progress id="jobProgress" max="100" value="0" aria-label="Current job progress"></progress><div class="status-row muted"><span id="jobCurrent">No active operation.</span><span id="jobTiming"></span></div></div><button class="button destructive" id="cancelJob" disabled><span data-icon="close" aria-hidden="true"></span>Cancel Pending</button><div class="result-counters"><div><span class="status-dot saved"></span><small id="savedLabel">Saved</small><strong id="savedCount">0</strong></div><div><span class="status-dot skipped"></span><small id="skippedLabel">Skipped</small><strong id="skippedCount">0</strong></div><div id="autoApplySkipped" hidden><span class="status-dot skipped"></span><small>Skipped</small><strong id="autoApplySkippedCount">0</strong></div><div><span class="status-dot failed"></span><small>Failed</small><strong id="failedCount">0</strong></div><div><span class="status-dot conflict"></span><small id="conflictLabel">Conflict</small><strong id="jobConflictCount">0</strong></div></div></div>
             </section>
             <section class="activity-page" data-activity-page="logs"><div class="log-toolbar"><span>Activity Log</span><button class="button micro" id="clearLogs"><span data-icon="trash" aria-hidden="true"></span>Clear Logs</button></div><div class="log-viewport" id="logViewport" role="log" aria-live="polite"><p class="muted">No activity yet.</p></div></section>
             <section class="activity-page" data-activity-page="issues"><div class="issue-list" id="issueList"><p class="muted">No issues.</p></div></section>
@@ -227,6 +227,10 @@
     <button type="button" role="menuitem" id="deselectButton" tabindex="-1"><span data-icon="close" aria-hidden="true"></span>Deselect tracks</button>
     <button type="button" role="menuitem" id="filterListButton" tabindex="-1"><span data-icon="search" aria-hidden="true"></span>Filter current list…</button>
     <button type="button" role="menuitem" id="clearButton" tabindex="-1"><span data-icon="trash" aria-hidden="true"></span>Clear session…</button>
+  </div>
+  <div class="track-menu" id="matchMenu" role="menu" aria-label="Auto Match modes" hidden>
+    <button type="button" role="menuitem" id="manualMatch" tabindex="-1"><span data-icon="info" aria-hidden="true"></span>Manual Match Review</button>
+    <button type="button" role="menuitem" id="autoApplyMatch" tabindex="-1"><span data-icon="check" aria-hidden="true"></span>Auto Apply Best Match</button>
   </div>
 
   <dialog id="commandsDialog" class="modal" aria-labelledby="commandsTitle">

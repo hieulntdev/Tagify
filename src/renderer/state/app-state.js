@@ -4,6 +4,7 @@ import { recordMatchesStatusFilter } from './record-status.mjs';
 export const DEFAULT_SORT = Object.freeze({ column: 'default', direction: 'asc' });
 export const DEFAULT_PAGE_SIZE = 50;
 export const PAGE_SIZE_OPTIONS = Object.freeze([50, 100, 200]);
+const draftRevisions = new Map();
 
 export const state = {
   records: [],
@@ -81,10 +82,65 @@ export function setDraftField(fileId, field, value) {
   const draft = { ...(state.drafts.get(fileId) || {}) };
   const originalMetadata = record.metadata && typeof record.metadata === 'object' ? record.metadata : {};
   const original = originalMetadata[field];
-  if (JSON.stringify(original) === JSON.stringify(value)) delete draft[field];
+  const current = Object.hasOwn(draft, field) ? draft[field] : original;
+  const serialized = JSON.stringify(value);
+  if (JSON.stringify(current) === serialized) return false;
+  if (JSON.stringify(original) === serialized) delete draft[field];
   else draft[field] = value;
   if (Object.keys(draft).length) state.drafts.set(fileId, draft);
   else state.drafts.delete(fileId);
+  touchDraft(fileId);
+  return true;
+}
+
+function touchDraft(fileId) {
+  draftRevisions.set(fileId, (draftRevisions.get(fileId) || 0) + 1);
+}
+
+export function setDraftArtwork(fileId, operation) {
+  state.artworkOperations.set(fileId, operation);
+  touchDraft(fileId);
+}
+
+export function applyDraftPatch(fileId, patch) {
+  return Object.entries(patch).filter(([field, value]) => setDraftField(fileId, field, value)).map(([field]) => field);
+}
+
+export function matchDraftSnapshot(fileId) {
+  const record = getRecord(fileId);
+  if (!record) return null;
+  return {
+    revision: draftRevisions.get(fileId) || 0,
+    absolutePath: record.absolutePath,
+    fileSize: record.fileSize,
+    modifiedTimeNs: record.modifiedTimeNs
+  };
+}
+
+export function applyMatchDraft(proposal, snapshot, { cancelled, saving } = {}) {
+  const current = matchDraftSnapshot(proposal.fileId);
+  if (cancelled) return { reason: 'CANCELLED', appliedFields: [] };
+  if (!current || !snapshot) return { reason: 'TRACK_REMOVED', appliedFields: [] };
+  if (saving) return { reason: 'SAVE_IN_PROGRESS', appliedFields: [] };
+  if (['absolutePath', 'fileSize', 'modifiedTimeNs'].some((field) =>
+    current[field] !== snapshot[field] || current[field] !== proposal[field])) {
+    return { reason: 'SOURCE_CHANGED', appliedFields: [] };
+  }
+  if (current.revision !== snapshot.revision) return { reason: 'DRAFT_CHANGED', appliedFields: [] };
+  const appliedFields = applyDraftPatch(proposal.fileId, proposal.patch);
+  const { artwork } = proposal;
+  if (artwork) {
+    const record = getRecord(proposal.fileId);
+    const currentOperation = state.artworkOperations.get(proposal.fileId);
+    const sameArtwork = currentOperation?.mode === 'replace'
+      ? artwork.imageHash === currentOperation.imageHash
+      : currentOperation?.mode !== 'remove' && record.artwork?.length === 1 && artwork.imageHash === record.artwork[0].imageHash;
+    if (!sameArtwork) {
+      setDraftArtwork(proposal.fileId, { mode: 'replace', ...artwork });
+      appliedFields.push('artwork');
+    }
+  }
+  return { appliedFields };
 }
 
 export function filteredRecords() {
@@ -124,6 +180,7 @@ export function replaceRecord(record, clearDraft = true, reveal = true) {
   if (index >= 0) state.records.splice(index, 1, record);
   else state.records.push(record);
   if (clearDraft) {
+    touchDraft(record.fileId);
     state.drafts.delete(record.fileId);
     state.artworkOperations.delete(record.fileId);
     state.lyricsById.delete(record.fileId);

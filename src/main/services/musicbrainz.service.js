@@ -67,10 +67,12 @@ class MusicBrainzService {
   }
 
   async requestNow(url, options = {}) {
-    const wait = Math.max(0, 1100 - (Date.now() - this.lastRequest));
-    if (wait) await delay(wait, undefined, { signal: options.signal });
     let lastError;
     for (let attempt = 0; attempt < 3; attempt += 1) {
+      const backoff = attempt ? 600 * (2 ** (attempt - 1)) : 0;
+      const wait = Math.max(backoff, 1100 - (Date.now() - this.lastRequest));
+      if (wait) await delay(wait, undefined, { signal: options.signal });
+      options.signal?.throwIfAborted();
       this.lastRequest = Date.now();
       try {
         const timeout = AbortSignal.timeout(15000);
@@ -91,9 +93,10 @@ class MusicBrainzService {
         if (options.signal?.aborted) throw error;
         lastError = error;
       }
-      if (attempt < 2) await delay(600 * (2 ** attempt), undefined, { signal: options.signal });
     }
-    throw Object.assign(lastError || new Error('MusicBrainz request failed.'), { code: 'NETWORK_TIMEOUT' });
+    throw Object.assign(new Error(lastError?.message || 'MusicBrainz request failed.', { cause: lastError }), {
+      code: 'NETWORK_TIMEOUT'
+    });
   }
 
   async search(record, options = {}, context = {}) {

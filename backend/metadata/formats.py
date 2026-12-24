@@ -5,6 +5,7 @@ from __future__ import annotations
 import base64
 import errno
 import hashlib
+import io
 import os
 import re
 import shutil
@@ -13,6 +14,8 @@ import struct
 import tempfile
 from pathlib import Path
 from typing import Any, Optional
+
+from PIL import Image
 
 from .integrity import IntegrityError, assert_integrity, integrity_snapshot
 
@@ -278,7 +281,23 @@ def image_dimensions(data: bytes) -> tuple[Optional[int], Optional[int]]:
     return None, None
 
 
-def artwork_from_audio(audio: Any, family: str, include_preview: bool) -> list[dict[str, Any]]:
+def thumbnail_data_url(data: bytes) -> Optional[str]:
+    """Decode only in the worker and bound the image passed to the grid."""
+    try:
+        with Image.open(io.BytesIO(data), formats=("JPEG", "PNG", "GIF", "WEBP", "BMP")) as image:
+            if image.width * image.height > 64_000_000:
+                return None
+            image.thumbnail((64, 64), Image.Resampling.LANCZOS)
+            thumbnail = image.convert("RGBA")
+            thumbnail.info.clear()
+            output = io.BytesIO()
+            thumbnail.save(output, format="PNG")
+            return "data:image/png;base64," + base64.b64encode(output.getvalue()).decode("ascii")
+    except (OSError, ValueError, SyntaxError, Image.DecompressionBombError):
+        return None
+
+
+def embedded_pictures(audio: Any, family: str) -> list[tuple[int, str, bytes, str]]:
     raw_items: list[tuple[int, str, bytes, str]] = []
     if family == "FLAC":
         raw_items = [(pic.type, pic.mime, pic.data, pic.desc) for pic in audio.pictures]
@@ -295,8 +314,26 @@ def artwork_from_audio(audio: Any, family: str, include_preview: bool) -> list[d
                 raw_items.append((pic.type, pic.mime, pic.data, pic.desc))
             except Exception:
                 continue
+    return raw_items
+
+
+def artwork_thumbnail(path: str, image_hash: str) -> Optional[str]:
+    require_mutagen()
+    audio = mutagen.File(path)
+    if audio is None:
+        return None
+    pictures = embedded_pictures(audio, classify(audio, Path(path).suffix.lower()))
+    if not pictures:
+        return None
+    data = pictures[0][2]
+    if hashlib.sha256(data).hexdigest() != image_hash:
+        return None
+    return thumbnail_data_url(data)
+
+
+def artwork_from_audio(audio: Any, family: str, include_preview: bool) -> list[dict[str, Any]]:
     result = []
-    for pic_type, mime, data, description in raw_items:
+    for pic_type, mime, data, description in embedded_pictures(audio, family):
         width, height = image_dimensions(data)
         item = {
             "type": pic_type, "mime": mime or "application/octet-stream", "dimensions": [width, height],
@@ -719,5 +756,6 @@ def staged_artwork(path: str) -> dict[str, Any]:
     return {
         "mime": mime, "bytesSize": len(data), "dimensions": [width, height],
         "imageHash": hashlib.sha256(data).hexdigest(),
+        "thumbnailDataUrl": thumbnail_data_url(data),
         "previewDataUrl": f"data:{mime};base64,{base64.b64encode(data).decode('ascii')}",
     }

@@ -36,11 +36,11 @@ function fileIds(value) {
   return stringArray(value, 'fileIds').map((id) => string(id, 'fileId', { max: 128, allowEmpty: false }));
 }
 
-function autoMatchFileIds(value) {
+function autoMatchFileIds(value, limit = MAX_AUTO_MATCH_TRACKS) {
   const ids = [...new Set(fileIds(value))];
   if (!ids.length) throw new AppError('INVALID_SELECTION', 'Select at least one track for Auto Match.');
-  if (ids.length > MAX_AUTO_MATCH_TRACKS) {
-    throw new AppError('AUTO_MATCH_LIMIT', `Auto Match supports at most ${MAX_AUTO_MATCH_TRACKS} tracks at a time.`);
+  if (ids.length > limit) {
+    throw new AppError('AUTO_MATCH_LIMIT', `Auto Match supports at most ${limit} tracks at a time.`);
   }
   return ids;
 }

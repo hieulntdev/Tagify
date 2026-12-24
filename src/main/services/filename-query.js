@@ -91,4 +91,4 @@ function parseFilename(filePath) {
   return details;
 }
 
-module.exports = { filenameFromPath, parseFilename };
+module.exports = { filenameFromPath, parseFilename, VERSION_PATTERN };

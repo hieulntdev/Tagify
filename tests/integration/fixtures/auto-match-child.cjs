@@ -1,0 +1,49 @@
+'use strict';
+
+const childProcess = require('node:child_process');
+const fs = require('node:fs');
+const readline = require('node:readline');
+
+if (require.main === module) {
+  const lines = readline.createInterface({ input: process.stdin });
+  lines.on('line', (line) => {
+    const { requestId, action, payload } = JSON.parse(line);
+    fs.appendFileSync(process.env.AUTO_MATCH_WORKER_ACTIONS, action + '\n');
+    let result = {};
+    if (action === 'ping') result = { workerVersion: 'fixture', mutagenAvailable: true };
+    else if (action === 'scan') result = {
+      records: payload.paths.map((absolutePath, index) => ({
+        fileId: 'fixture-' + index,
+        absolutePath,
+        durationSeconds: 180,
+        fileSize: fs.statSync(absolutePath).size,
+        modifiedTimeNs: '123',
+        metadata: {
+          title: index === 120 ? 'Different' : index > 120 ? 'Cancel' : 'Song',
+          artist: ['Artist'], album: '', genre: ['Original genre'], comment: 'Keep this'
+        },
+        status: {}
+      }))
+    };
+    else if (action !== 'shutdown') throw new Error('Unexpected worker action: ' + action);
+    process.stdout.write(JSON.stringify({ requestId, ok: true, result }) + '\n');
+    if (action === 'shutdown') lines.close();
+  });
+} else {
+  const spawn = childProcess.spawn;
+  childProcess.spawn = (program, args, options) => spawn(program, [__filename, ...args], options);
+  globalThis.fetch = async (url) => {
+    const parsed = new URL(url);
+    if (parsed.hostname === 'itunes.apple.com') {
+      const term = parsed.searchParams.get('term');
+      return Response.json({ results: term.startsWith('Song ') ? [{
+        trackId: 'winner', trackName: 'Song', artistName: 'Artist', collectionName: 'Fixture release',
+        releaseDate: '2024-06-20T00:00:00Z', trackNumber: 2, trackCount: 8, discNumber: 1,
+        discCount: 1, primaryGenreName: ' ', trackTimeMillis: 180000
+      }] : [] });
+    }
+    if (parsed.hostname === 'api.deezer.com') return new Response(null, { status: 400 });
+    if (parsed.hostname === 'musicbrainz.org') return Response.json({ recordings: [{ id: 'wrong', title: 'Different title' }] });
+    throw new Error('Unexpected provider: ' + parsed.hostname);
+  };
+}

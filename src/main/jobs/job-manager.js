@@ -22,7 +22,8 @@ class JobManager extends EventEmitter {
       matched: 0, noMatch: 0, cancelled: 0,
       currentFile: '', cancelRequested: false, errors: [], results: {}, itemStatuses,
       concurrency, startedAt: Date.now(), _controller: new AbortController(),
-      _inProgressStatus: options.inProgressStatus || 'processing'
+      _inProgressStatus: options.inProgressStatus || 'processing',
+      _compactProgress: options.compactProgress === true
     };
     Object.assign(job, options.publicData || {});
     this.jobs.set(id, job);
@@ -49,6 +50,7 @@ class JobManager extends EventEmitter {
         job.currentFile = currentFile;
         job.itemStatuses[key] = job._inProgressStatus;
         this.emitUpdate(job);
+        let itemError;
         try {
           const result = await processor(item, job, { signal: job._controller.signal, index, key });
           const bucket = result?.status || 'saved';
@@ -66,11 +68,12 @@ class JobManager extends EventEmitter {
               : 'failed';
             job[bucket] += 1;
             job.itemStatuses[key] = bucket;
-            job.errors.push({ path: currentFile, code: error?.code || 'INTERNAL_ERROR', message: error?.message || 'Unexpected job error.' });
+            itemError = { path: currentFile, code: error?.code || 'INTERNAL_ERROR', message: error?.message || 'Unexpected job error.' };
+            job.errors.push(itemError);
           }
         }
         job.processed += 1;
-        this.emitUpdate(job);
+        this.emitUpdate(job, { fileId: key, path: currentFile, status: job.itemStatuses[key], result: job.results[key], error: itemError });
       }
     };
     await Promise.all(Array.from({ length: Math.min(job.concurrency, Math.max(items.length, 1)) }, () => runNext()));
@@ -125,15 +128,21 @@ class JobManager extends EventEmitter {
     return result;
   }
 
-  emitUpdate(job) { this.emit('progress', this.public(job)); }
+  emitUpdate(job, item) {
+    this.emit('progress', this.public(job), item);
+  }
 
   itemKey(item, index) { return String(item?.fileId || item?.id || index); }
 
   public(job) {
-    const { _controller, _inProgressStatus, ...safe } = job;
+    const { _controller, _inProgressStatus, _compactProgress, ...safe } = job;
+    if (_compactProgress) {
+      delete safe.results;
+      delete safe.itemStatuses;
+    }
     return {
       ...safe,
-      errors: job.errors.slice(-100),
+      errors: _compactProgress ? [] : job.errors.slice(-100),
       percent: job.total ? Math.round((job.processed / job.total) * 1000) / 10 : 0
     };
   }

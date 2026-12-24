@@ -9,12 +9,13 @@ const { PythonBridge } = require('./workers/python-bridge');
 const { JobManager } = require('./jobs/job-manager');
 const { MusicBrainzService, candidatesFromAcoustId } = require('./services/musicbrainz.service');
 const { MetadataMatchService, normalizeCandidate, calculateMatchScore, classifyMatchResult } = require('./services/metadata-match.service');
+const { selectBestMatch } = require('./services/auto-match.service');
 const { LrclibService, validateLrc } = require('./services/lrclib.service');
 const { validateTemplate } = require('./services/rename.service');
 const { buildBatchPatch, changesForPatch } = require('./services/batch-metadata.service');
 const { beginMatchStatus, reviewedStatus, savedStatus } = require('./services/record-workflow');
 const { OutputFolderSession, pathKey, planOutputEntries, validateOutputFolder } = require('./services/output.service');
-const { AUDIO_EXTENSIONS, MAX_ARTWORK_BYTES, AUTO_MATCH_CONCURRENCY } = require('../shared/constants');
+const { AUDIO_EXTENSIONS, MAX_ARTWORK_BYTES, AUTO_MATCH_CONCURRENCY, MAX_AUTO_APPLY_TRACKS } = require('../shared/constants');
 const { AppError, object, string, stringArray, fileIds, autoMatchFileIds, batchPreviewItems, metadataPatch, batchOperations, publicError } = require('../shared/schemas');
 
 const dataDir = process.env.MUSIC_METADATA_DATA_DIR;
@@ -26,6 +27,7 @@ let nativeRequestId = 0;
 const library = new Map();
 const importedRoots = new Set();
 const stagedArtwork = new Map();
+const pendingDrafts = new Map();
 const previews = new Map();
 const activeOutputPaths = new Set();
 const outputFolderSession = new OutputFolderSession();
@@ -195,6 +197,113 @@ function resolveArtworkOperation(input) {
   return input?.mode === 'remove' ? { mode: 'remove' } : null;
 }
 
+async function stageRemoteArtwork(url, signal) {
+  const parsed = new URL(url);
+  if (parsed.protocol !== 'https:' || parsed.hostname !== 'coverartarchive.org') throw new AppError('INVALID_URL', 'Only Cover Art Archive suggestions can be staged.');
+  const response = await fetch(url, {
+    redirect: 'follow', signal: AbortSignal.any([signal, shutdownController.signal, AbortSignal.timeout(20000)]),
+    headers: { 'User-Agent': musicBrainz.userAgent }
+  });
+  if (!response.ok) throw new AppError('NETWORK_ERROR', `Artwork download failed (HTTP ${response.status}).`);
+  const chunks = [];
+  let size = 0;
+  for await (const chunk of response.body || []) {
+    size += chunk.length;
+    if (size > MAX_ARTWORK_BYTES) throw new AppError('ARTWORK_TOO_LARGE', 'Artwork must be 15 MB or smaller.');
+    chunks.push(chunk);
+  }
+  const extension = response.headers.get('content-type')?.includes('png') ? '.png' : '.jpg';
+  const target = path.join(tmpdir(), `music-metadata-art-${crypto.randomUUID()}${extension}`);
+  fs.writeFileSync(target, Buffer.concat(chunks, size), { mode: 0o600 });
+  try {
+    const details = await worker.request('stage_artwork', { path: target });
+    signal.throwIfAborted();
+    const token = crypto.randomUUID();
+    stagedArtwork.set(token, { path: target, createdAt: Date.now(), temporary: true });
+    return { token, ...details };
+  } catch (error) {
+    fs.rmSync(target, { force: true });
+    throw error;
+  }
+}
+
+function proposeDraft(jobId, record, match) {
+  const proposalId = crypto.randomUUID();
+  const expiresAt = Date.now() + 15000;
+  return new Promise((resolve, reject) => {
+    const cleanup = () => {
+      clearTimeout(timer);
+      pendingDrafts.delete(proposalId);
+      shutdownController.signal.removeEventListener('abort', abort);
+    };
+    const abort = () => { cleanup(); reject(shutdownController.signal.reason); };
+    const timer = setTimeout(() => {
+      cleanup();
+      reject(new AppError('DRAFT_APPLY_TIMEOUT', 'The editor did not acknowledge the draft update.'));
+    }, 15000);
+    pendingDrafts.set(proposalId, {
+      match,
+      complete(result) { cleanup(); resolve(result); }
+    });
+    shutdownController.signal.addEventListener('abort', abort, { once: true });
+    send('match:draft-proposal', {
+      proposalId, expiresAt, jobId, fileId: record.fileId, absolutePath: record.absolutePath,
+      ...signature(record), patch: match.patch, artwork: match.artwork
+    });
+  });
+}
+
+function sameSource(record, current) {
+  return record.absolutePath === current.absolutePath && record.fileSize === current.fileSize &&
+    record.modifiedTimeNs === current.modifiedTimeNs;
+}
+
+async function autoApplyMatch(record, job, { signal }) {
+  const result = await metadataMatcher.searchTrack(record, { signal, keepProviderCandidates: true });
+  const match = await selectBestMatch(record, result, {
+    signal, coverUrl: (id) => musicBrainz.coverArtUrl(id), stageArtwork: stageRemoteArtwork
+  });
+  const providerErrors = result.providerErrors;
+  const outcome = classifyMatchResult({ ...result, candidates: match ? [match] : [] });
+  const source = recordFor(record.fileId);
+  const sourceStatus = recordStatusObject(source);
+  const sourceChanged = !sameSource(record, source) || sourceStatus.processingStatus === 'saving';
+  const details = { providerErrors, selection: match?.selection, artworkErrors: match?.artworkErrors };
+  let keepArtwork = false;
+  try {
+    signal.throwIfAborted();
+    if (sourceChanged) return { status: 'skipped', result: { ...details, reason: 'SOURCE_CHANGED' } };
+    if (!match) {
+      updateRecordStatus(record.fileId, {
+        processingStatus: outcome.matchStatus, matchStatus: outcome.matchStatus, reviewStatus: null, matchError: outcome.matchError
+      });
+      return { status: outcome.jobStatus, result: details };
+    }
+    // An in-flight proposal can finish just before the editor cancels the batch.
+    // Its acknowledgement records the actual outcome before the job stops.
+    const draft = await proposeDraft(job.id, record, match);
+    keepArtwork = draft.appliedFields.includes('artwork');
+    if (draft.status === 'applied') {
+      const current = recordFor(record.fileId);
+      if (sameSource(record, current) && recordStatusObject(current).processingStatus !== 'saving') {
+        const matched = { ...current, status: { ...beginMatchStatus(current), matchStatus: 'matched', matchError: outcome.matchError } };
+        publishRecord({ ...matched, status: reviewedStatus(matched) });
+      }
+    }
+    return { status: draft.status, result: { ...details, ...draft } };
+  } finally {
+    if (match?.artwork && !keepArtwork) {
+      const token = match.artwork.token;
+      const staged = stagedArtwork.get(token);
+      if (staged) {
+        stagedArtwork.delete(token);
+        try { fs.rmSync(staged.path, { force: true }); }
+        catch (error) { send('worker:diagnostic', { message: error.message }); }
+      }
+    }
+  }
+}
+
 async function withOutputLock(entry, action) {
   const key = pathKey(entry.outputPath);
   if (activeOutputPaths.has(key)) throw new AppError('OUTPUT_BUSY', 'Another save is already writing this Output file.');
@@ -325,6 +434,15 @@ function registerHandlers() {
     return { ...result, records: result.records.map((record) => publicRecord(record, false)) };
   });
   handle('library:list', async () => [...library.values()].map((record) => publicRecord(record, false)));
+  handle('artwork:thumbnail', async (payload) => {
+    const request = object(payload);
+    const fileId = string(request.fileId, 'fileId', { max: 128, allowEmpty: false });
+    const record = recordFor(fileId);
+    const imageHash = record.artwork?.[0]?.imageHash;
+    if (!imageHash || imageHash !== request.imageHash) return null;
+    const thumbnail = await worker.request('artwork_thumbnail', { path: record.absolutePath, imageHash });
+    return library.get(fileId)?.artwork?.[0]?.imageHash === imageHash ? thumbnail : null;
+  });
   handle('metadata:get', async (payload) => {
     const id = string(object(payload).fileId, 'fileId', { max: 128, allowEmpty: false });
     const record = recordFor(id);
@@ -496,22 +614,7 @@ function registerHandlers() {
   });
   handle('artwork:stage-remote', async (payload) => {
     const url = string(object(payload).url, 'url', { max: 500, allowEmpty: false });
-    const parsed = new URL(url);
-    if (parsed.protocol !== 'https:' || parsed.hostname !== 'coverartarchive.org') throw new AppError('INVALID_URL', 'Only Cover Art Archive suggestions can be staged.');
-    const response = await fetch(url, {
-      redirect: 'follow', signal: AbortSignal.any([shutdownController.signal, AbortSignal.timeout(20000)]),
-      headers: { 'User-Agent': musicBrainz.userAgent }
-    });
-    if (!response.ok) throw new AppError('NETWORK_ERROR', `Artwork download failed (HTTP ${response.status}).`);
-    const bytes = Buffer.from(await response.arrayBuffer());
-    if (bytes.length > MAX_ARTWORK_BYTES) throw new AppError('ARTWORK_TOO_LARGE', 'Artwork must be 15 MB or smaller.');
-    const contentType = response.headers.get('content-type') || '';
-    const extension = contentType.includes('png') ? '.png' : '.jpg';
-    const target = path.join(tmpdir(), `music-metadata-art-${crypto.randomUUID()}${extension}`);
-    fs.writeFileSync(target, bytes, { mode: 0o600 });
-    const details = await worker.request('stage_artwork', { path: target });
-    const token = crypto.randomUUID(); stagedArtwork.set(token, { path: target, createdAt: Date.now(), temporary: true });
-    return { token, ...details };
+    return stageRemoteArtwork(url, shutdownController.signal);
   });
 
   handle('rename:preview', async (payload) => {
@@ -542,9 +645,22 @@ function registerHandlers() {
   });
   handle('match:batch-start', async (payload) => {
     const request = object(payload, 'match batch');
-    const ids = autoMatchFileIds(request.fileIds);
+    const autoApply = request.mode === 'auto-apply';
+    if (request.mode !== undefined && !['manual', 'auto-apply'].includes(request.mode)) {
+      throw new AppError('INVALID_REQUEST', 'Unknown Auto Match mode.');
+    }
+    if (jobs.hasActiveType('metadata-match') || jobs.hasActiveType('metadata-auto-apply')) {
+      throw new AppError('AUTO_MATCH_IN_PROGRESS', 'An Auto Match batch is already running. Cancel it in Jobs before starting another.');
+    }
+    const ids = autoMatchFileIds(request.fileIds, autoApply ? MAX_AUTO_APPLY_TRACKS : undefined);
     const records = ids.map(recordFor);
     const providers = metadataMatcher.providerStatuses();
+    if (autoApply) return jobs.create('metadata-auto-apply', records, autoApplyMatch, {
+      concurrency: AUTO_MATCH_CONCURRENCY,
+      inProgressStatus: 'searching',
+      compactProgress: true,
+      publicData: { providers, applied: 0 }
+    });
     return jobs.create('metadata-match', records, async (record, _job, context) => {
       publishRecord({ ...recordFor(record.fileId), status: beginMatchStatus(recordFor(record.fileId)) }, false);
       try {
@@ -568,6 +684,19 @@ function registerHandlers() {
       inProgressStatus: 'searching',
       publicData: { providers }
     });
+  });
+  handle('match:draft-result', async (payload) => {
+    const request = object(payload);
+    const id = string(request.proposalId, 'proposalId', { max: 64, allowEmpty: false });
+    const pending = pendingDrafts.get(id);
+    if (!pending) throw new AppError('DRAFT_APPLY_EXPIRED', 'This draft update has expired.');
+    const appliedFields = [...new Set(stringArray(request.appliedFields, 'appliedFields', 30))]
+      .filter((field) => Object.hasOwn(pending.match.patch, field) || (field === 'artwork' && pending.match.artwork));
+    const reason = ['DRAFT_CHANGED', 'SOURCE_CHANGED', 'TRACK_REMOVED', 'SAVE_IN_PROGRESS'].includes(request.reason) ? request.reason : 'NO_CHANGES';
+    if (appliedFields.length) pending.complete({ status: 'applied', appliedFields });
+    else if (request.reason === 'CANCELLED') pending.complete({ status: 'cancelled', appliedFields });
+    else pending.complete({ status: 'skipped', reason, appliedFields });
+    return { acknowledged: true };
   });
   handle('match:fingerprint', async (payload) => {
     const request = object(payload); const record = recordFor(string(request.fileId, 'fileId', { max: 128, allowEmpty: false }));
@@ -642,7 +771,8 @@ async function startWorker() {
 }
 
 registerHandlers();
-jobs.on('progress', (progress) => send('jobs:progress', progress));
+jobs.on('progress', (progress, item) => send('jobs:progress',
+  progress.type === 'metadata-auto-apply' && item ? { ...progress, item } : progress));
 const lines = readline.createInterface({ input: process.stdin, crlfDelay: Infinity });
 const started = startWorker();
 lines.on('line', async (line) => {

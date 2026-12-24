@@ -23,7 +23,7 @@ from typing import Any, Optional
 
 from metadata.formats import (
     MetadataError, SUPPORTED_EXTENSIONS, file_signature, read_metadata,
-    staged_artwork, write_metadata, validate_lrc,
+    artwork_thumbnail, staged_artwork, write_metadata, validate_lrc,
 )
 
 WORKER_VERSION = "1.0.1"
@@ -464,6 +464,9 @@ def error_object(exc: Exception) -> dict[str, Any]:
 
 ACTIONS = {
     "scan": scan,
+    "artwork_thumbnail": lambda payload: artwork_thumbnail(
+        validate_regular_file(payload.get("path", "")), payload["imageHash"]
+    ),
     "read_metadata": lambda payload: {**read_metadata(validate_regular_file(payload.get("path", "")), True), "fileId": stable_id(payload["path"])},
     "preview_changes": preview_changes,
     "save_metadata": save,

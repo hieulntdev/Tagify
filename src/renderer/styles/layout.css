@@ -108,9 +108,11 @@ h3 { font-size: var(--font-size-control); }
 .job-status { width: 100%; flex: 1; display: grid; grid-template-columns: minmax(120px, 1fr) auto minmax(240px, max-content); gap: var(--space-3); align-items: center; }
 .job-main { display: flex; flex-direction: column; gap: var(--space-1); min-width: 0; }
 .result-counters { display: grid; grid-template-columns: repeat(4, minmax(60px, 1fr)); min-height: 36px; }
+.result-counters.auto-apply-counters { grid-template-columns: repeat(5, minmax(60px, 1fr)); }
 .result-counters > div { min-width: 0; border-left: 1px solid var(--border-primary); display: grid; grid-template-columns: auto minmax(max-content, 1fr); align-content: center; align-items: center; gap: 0 var(--space-1); padding-inline: var(--space-2); }
 .result-counters small { color: var(--text-muted); font-size: var(--font-size-caption); }
 .result-counters strong { grid-column: 2; min-width: max-content; font-size: var(--font-size-control); font-weight: 600; font-variant-numeric: tabular-nums; }
+.result-counters > [hidden] { display: none; }
 .log-toolbar { display: flex; justify-content: space-between; align-items: center; margin-bottom: var(--space-1); font-weight: 600; }
 .activity-page:not([data-activity-page="jobs"]) { height: 100%; }
 .log-viewport, .issue-list { flex: 1; min-height: 0; overflow-y: auto; font-size: var(--font-size-caption); }

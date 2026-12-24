@@ -2,6 +2,7 @@ import { isDirty, metadataFor, state } from '../state/app-state.js';
 import { recordStatus } from '../state/record-status.mjs';
 import { filenameFor } from '../state/sort-records.mjs';
 import { icon } from './icons.js';
+import { GridArtwork } from './grid-artwork.mjs';
 
 const COLUMN_WIDTHS_KEY = 'music-metadata-editor.column-widths.v1';
 export const COLUMN_DEFINITIONS = Object.freeze([
@@ -50,6 +51,13 @@ export class MusicTable {
     this.onActivate = onActivate;
     this.overscan = 8;
     this.records = [];
+    this.artwork = new GridArtwork(async (fileId, hash) => {
+      const response = await window.musicApp.artwork.thumbnail(fileId, hash);
+      return response.ok ? response.result : null;
+    }, (fileId, url) => {
+      const row = this.body.querySelector(`[data-id="${CSS.escape(fileId)}"]`);
+      if (row) this.showThumbnail(row.querySelector('.track-thumbnail'), url);
+    });
     this.selectionAnchorId = null;
     this.columnWidths = this.loadColumnWidths();
     this.applyColumnWidths();
@@ -233,6 +241,7 @@ export class MusicTable {
     document.getElementById('libraryEmpty').hidden = Boolean(this.records.length);
     const rowHeight = this.rowHeight();
     if (canUpdateRow) {
+      this.updateArtwork(rowHeight, true);
       const row = [...this.body.children].find((element) => element.dataset.id === editedFileId);
       if (row) {
         const index = this.records.findIndex((record) => record.fileId === editedFileId);
@@ -248,6 +257,24 @@ export class MusicTable {
     return Number.parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--height-track-row')) || 34;
   }
 
+  updateArtwork(rowHeight, force) {
+    const first = Math.min(this.records.length, Math.floor(this.viewport.scrollTop / rowHeight));
+    const height = Math.max(0, this.viewport.clientHeight - this.header.offsetHeight);
+    const end = Math.ceil((this.viewport.scrollTop + height) / rowHeight);
+    if (!force && first === this.firstVisible && end === this.endVisible) return;
+    this.firstVisible = first;
+    this.endVisible = end;
+    this.artwork.update(this.records, first, end, state.artworkOperations);
+  }
+
+  showThumbnail(target, url) {
+    if (!url) return;
+    const image = document.createElement('img');
+    image.alt = '';
+    image.addEventListener('load', () => target.replaceChildren(image), { once: true });
+    image.src = url;
+  }
+
   renderRows(force = false) {
     const rowHeight = this.rowHeight();
     const headerHeight = this.header.offsetHeight;
@@ -255,6 +282,7 @@ export class MusicTable {
     const start = Math.min(Math.max(0, this.records.length - 1), Math.max(0, Math.floor(scrollTop / rowHeight) - this.overscan));
     const count = Math.ceil(this.viewport.clientHeight / rowHeight) + this.overscan * 2;
     const end = Math.min(this.records.length, start + count);
+    this.updateArtwork(rowHeight, force);
     if (!force && this.renderedStart === start && this.renderedEnd === end) return;
     this.dismissTrackMenu(true);
     this.renderedStart = start;
@@ -311,10 +339,8 @@ export class MusicTable {
       } else if (definition.key === 'title') {
         const thumbnail = document.createElement('span'); thumbnail.className = 'track-thumbnail';
         const staged = state.artworkOperations.get(record.fileId);
-        const url = staged?.mode === 'remove' ? '' : staged?.previewDataUrl || record.artwork?.[0]?.previewDataUrl;
-        if (url) {
-          const image = document.createElement('img'); image.src = url; image.alt = ''; thumbnail.append(image);
-        } else thumbnail.append(icon('music'));
+        thumbnail.append(icon('music'));
+        this.showThumbnail(thumbnail, this.artwork.url(record, staged));
         const title = document.createElement('strong'); title.className = 'track-title'; title.textContent = values.title;
         const inspect = document.createElement('button');
         inspect.className = 'inspect-track';

@@ -13,10 +13,12 @@ Tagify 1.0.1 targets macOS 13.5 or later on Apple Silicon and Intel, and Windows
 
 ## Auto Match
 
-- Select 1–50 tracks with checkboxes, Cmd/Ctrl-click, or Shift-click, then choose **Auto Match**.
+- Check tracks with the checkboxes, Cmd/Ctrl-click, or Shift-click, then open **Auto Match**.
+- **Manual Match Review** supports 1–50 tracks. Choose candidates and fields individually, then use **Apply Current to Draft** or **Apply Reviewed to Draft**.
+- **Auto Apply Best Match** supports 1–500 checked tracks. It checks track identity and version, then ranks eligible candidates by valid field count, latest release date, Match Score, and stable candidate identity. Jobs shows the counts, Logs shows the winner and applied fields, and Issues records tracks that need attention. Edits made during the batch take priority for that track.
 - Searches run asynchronously with bounded concurrency. Provider timeouts, rate limits, and unavailable credentials are isolated per provider and per track.
 - **Metadata Match Review** keeps a separate Pending, Searching, Matched, No Match, Failed, or Cancelled state for every track. Candidates retain their source provenance and are scored on a 0–100 application match scale.
-- Choosing **Apply Current to Draft** or **Apply Reviewed to Draft** updates in-memory drafts only. It never writes an audio file. Use **Preview & Save** and a safe Output Folder to create verified copies.
+- Both modes update in-memory drafts. Use **Preview & Save** and a safe Output Folder to create verified copies, up to 50 checked tracks at a time.
 - MusicBrainz, iTunes, and Deezer metadata search work without credentials. Discogs is reported as unavailable until a token is saved in Settings. AcoustID remains an explicit fingerprint action and requires its own key plus Chromaprint.
 
 ## Lyrics (LRCLIB)

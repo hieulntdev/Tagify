@@ -1,4 +1,4 @@
-import { DEFAULT_PAGE_SIZE, DEFAULT_SORT, state, filteredRecords, getRecord, hasArtworkChange, isDirty, metadataFor, pagedRecords, paginationFor, replaceRecord, saveSelection, setDraftField, setStatusFilter } from '../state/app-state.js';
+import { DEFAULT_PAGE_SIZE, DEFAULT_SORT, applyDraftPatch, applyMatchDraft, state, filteredRecords, getRecord, hasArtworkChange, isDirty, matchDraftSnapshot, metadataFor, pagedRecords, paginationFor, replaceRecord, saveSelection, setDraftArtwork, setDraftField, setStatusFilter } from '../state/app-state.js';
 import { recordMatchesStatusFilter, recordStatus } from '../state/record-status.mjs';
 import { MusicTable, trackStatusBadge } from './music-table.js';
 import { icon } from './icons.js';
@@ -17,6 +17,8 @@ let outputPickerPending = false;
 const metadataReads = new WeakSet();
 let previewAction = null;
 let logRows = 0;
+let logScrollFrame = null;
+let issuesRenderFrame = null;
 const reportedJobErrors = new Set();
 const reportedJobOutputs = new Set();
 const reportedJobCompletions = new Set();
@@ -26,12 +28,16 @@ const queuedLyricsIds = new Set();
 const lyricsRequests = new Map();
 const jobStarts = new Set();
 const activeJobs = new Map();
+const cancellingJobs = new Set();
 const MAX_AUTO_MATCH_TRACKS = 50;
 const MAX_BATCH_SAVE_TRACKS = 50;
+const MAX_LOG_ROWS = 1100;
+const MAX_ISSUES = 500;
 let matchSort = { column: 'matchScore', direction: 'desc' };
 let previewPending = false;
 let matchStarting = false;
 let matchApplying = false;
+let autoMatchBatch = null;
 let controlsLocked = false;
 let previewJobId = null;
 let previewItemStatuses = new Map();
@@ -72,13 +78,21 @@ function log(message, type = '') {
   const time = document.createElement('span'); time.className = 'muted'; time.textContent = `[${timestamp()}] `;
   const text = document.createElement('span'); text.textContent = message; if (type === 'error') text.style.color = 'var(--status-danger)';
   row.append(time, text); viewport.append(row); logRows += 1;
-  while (viewport.children.length > 500) viewport.firstChild.remove();
-  viewport.scrollTop = viewport.scrollHeight;
+  while (viewport.children.length > MAX_LOG_ROWS) viewport.firstChild.remove();
+  if (logScrollFrame === null) logScrollFrame = requestAnimationFrame(() => {
+    logScrollFrame = null;
+    viewport.scrollTop = viewport.scrollHeight;
+  });
 }
 
-function issue(message, code = 'ERROR') {
-  state.issues.push({ message, code }); if (state.issues.length > 200) state.issues.shift();
-  renderIssues(); log(`${code}: ${message}`, 'error');
+function issue(message, code = 'ERROR', deferRender = false) {
+  state.issues.push({ message, code }); if (state.issues.length > MAX_ISSUES) state.issues.shift();
+  if (!deferRender) renderIssues();
+  else if (issuesRenderFrame === null) issuesRenderFrame = requestAnimationFrame(() => {
+    issuesRenderFrame = null;
+    renderIssues();
+  });
+  log(`${code}: ${message}`, 'error');
 }
 
 function renderOutputFolder() {
@@ -606,7 +620,7 @@ async function stageArtwork() {
   if (!fileId || artworkPending) return;
   const result = await pickArtwork();
   if (!result || result.canceled || !getRecord(fileId)) return;
-  state.artworkOperations.set(fileId, { mode: 'replace', ...result });
+  setDraftArtwork(fileId, { mode: 'replace', ...result });
   if (state.activeId === fileId) fillEditor(getRecord(fileId));
   else renderSummary();
   toast('Artwork staged. Preview & Save to write it.');
@@ -637,7 +651,7 @@ function removeBatchArtwork() {
   state.batchArtworkOperation = { mode: 'remove' }; $('#batchArtworkStatus').textContent = 'CLEAR (remove embedded artwork)';
 }
 
-function removeArtwork() { if (!state.activeId) return; state.artworkOperations.set(state.activeId, { mode: 'remove' }); fillEditor(getRecord(state.activeId)); toast('Artwork removal staged.'); }
+function removeArtwork() { if (!state.activeId) return; setDraftArtwork(state.activeId, { mode: 'remove' }); fillEditor(getRecord(state.activeId)); toast('Artwork removal staged.'); }
 
 async function previewMetadata(fileId) {
   const preview = await guarded(async () => unwrap(await window.musicApp.metadata.preview({ fileId, patch: state.drafts.get(fileId) || {}, artworkOperation: hasArtworkChange(fileId) ? state.artworkOperations.get(fileId) : null })), 'Preparing save preview…');
@@ -832,22 +846,27 @@ async function startJob(request, message) {
 
 function renderJob(job) {
   state.currentJob = job;
-  const matching = job.type === 'metadata-match'; const lyricsLookup = job.type === 'lyrics-lookup'; const lookup = matching || lyricsLookup;
-  $('#savedLabel').textContent = lookup ? 'Matched' : 'Saved';
-  $('#skippedLabel').textContent = lookup ? 'Not Found' : 'Skipped';
+  const autoApply = job.type === 'metadata-auto-apply';
+  const matching = job.type === 'metadata-match'; const lyricsLookup = job.type === 'lyrics-lookup'; const lookup = matching || lyricsLookup || autoApply;
+  $('#savedLabel').textContent = autoApply ? 'Applied to Draft' : lookup ? 'Matched' : 'Saved';
+  $('#skippedLabel').textContent = autoApply ? 'No Match Found' : lookup ? 'Not Found' : 'Skipped';
   $('#conflictLabel').textContent = lookup ? 'Cancelled' : 'Conflict';
+  $('#autoApplySkipped').hidden = !autoApply;
+  $('#autoApplySkippedCount').textContent = job.skipped || 0;
+  $('.result-counters').classList.toggle('auto-apply-counters', autoApply);
   $('#jobTitle').textContent = job.state === 'running' || job.state === 'queued'
-    ? matching ? 'Searching metadata…' : lyricsLookup ? 'Searching lyrics…' : job.type === 'batch-save' ? 'Saving metadata…' : 'Working…'
-    : job.state[0].toUpperCase() + job.state.slice(1);
+    ? autoApply ? 'Auto Apply Best Match' : matching ? 'Searching metadata…' : lyricsLookup ? 'Searching lyrics…' : job.type === 'batch-save' ? 'Saving metadata…' : 'Working…'
+    : autoApply ? `Auto Apply ${job.state}` : job.state[0].toUpperCase() + job.state.slice(1);
   $('#jobBadge').textContent = `(${activeJobs.size})`;
   $('#jobProgress').value = job.percent || 0; $('#jobProgressText').textContent = `Processed ${job.processed} / ${job.total} (${job.percent || 0}%)`;
   $('#jobCurrent').textContent = job.currentFile ? `Current file: ${job.currentFile}` : job.state === 'completed' ? 'Operation finished.' : 'No active file.';
   const elapsed = Math.max(0, Math.round(((job.finishedAt || Date.now()) - job.startedAt) / 1000)); $('#jobTiming').textContent = `Elapsed: ${Math.floor(elapsed / 60)}:${String(elapsed % 60).padStart(2, '0')}`;
-  $('#savedCount').textContent = lookup ? job.matched || 0 : job.saved;
+  $('#savedCount').textContent = autoApply ? job.applied : lookup ? job.matched || 0 : job.saved;
   $('#skippedCount').textContent = lookup ? job.noMatch || 0 : job.skipped;
   $('#failedCount').textContent = job.failed; $('#jobConflictCount').textContent = lookup ? job.cancelled || 0 : job.conflict;
-  $('#cancelJob').disabled = !['queued', 'running'].includes(job.state);
-  $('#currentOperation').hidden = $('#cancelJob').disabled;
+  const running = ['queued', 'running'].includes(job.state);
+  $('#cancelJob').disabled = !running || cancellingJobs.has(job.id);
+  $('#currentOperation').hidden = !running;
   $('#currentOperation').textContent = `${$('#jobTitle').textContent} ${job.processed}/${job.total}`;
 }
 
@@ -857,18 +876,26 @@ function updateJob(job) {
   const running = ['queued', 'running'].includes(job.state);
   activeJobs.delete(job.id);
   if (running) activeJobs.set(job.id, job);
+  else cancellingJobs.delete(job.id);
   if (job.type === 'batch-save') state.isSaving = running;
-  renderJob([...activeJobs.values()].at(-1) || job);
+  const displayedJob = [...activeJobs.values()].find((item) => item.type === 'metadata-auto-apply') || [...activeJobs.values()].at(-1) || job;
+  renderJob(displayedJob);
   const matching = job.type === 'metadata-match'; const lyricsLookup = job.type === 'lyrics-lookup'; const lookup = matching || lyricsLookup;
-  if (matching) syncMatchJob(job);
+  const autoApply = job.type === 'metadata-auto-apply';
+  if (autoApply) syncAutoApplyJob(job);
+  else if (matching) syncMatchJob(job);
   else if (lyricsLookup) syncLyricsJob(job);
   else syncPreviewSaveJob(job);
   if (!running && !reportedJobCompletions.has(job.id)) {
     reportedJobCompletions.add(job.id);
-    log(lookup
-      ? `${matching ? 'Auto Match' : 'Lyrics lookup'} ${job.state}: ${job.matched || 0} matched, ${job.noMatch || 0} without a match, ${job.failed || 0} failed, ${job.cancelled || 0} cancelled.`
-      : `Batch ${job.state}: ${job.saved} saved, ${job.failed} failed, ${job.conflict} conflict.`);
-    if (!lookup) {
+    if (autoApply) {
+      const message = `Auto Apply ${job.state}. Processed ${job.processed}/${job.total}, ${job.applied} applied to draft, ${job.noMatch} no match, ${job.skipped} skipped, ${job.failed} failed, ${job.cancelled} cancelled.`;
+      log(message);
+      toast(message, job.applied ? 'success' : '');
+    } else if (lookup) {
+      log(`${matching ? 'Auto Match' : 'Lyrics lookup'} ${job.state}: ${job.matched || 0} matched, ${job.noMatch || 0} without a match, ${job.failed || 0} failed, ${job.cancelled || 0} cancelled.`);
+    } else {
+      log(`Batch ${job.state}: ${job.saved} saved, ${job.failed} failed, ${job.conflict} conflict.`);
       const incomplete = job.skipped > 0 || job.failed > 0 || job.conflict > 0 || job.state === 'canceled';
       const message = `Batch ${job.state}: ${job.saved} saved, ${job.skipped} skipped, ${job.failed} failed, ${job.conflict} conflict.`;
       toast(message, incomplete ? 'error' : 'success');
@@ -878,7 +905,7 @@ function updateJob(job) {
     const ids = [...queuedLyricsIds].filter((fileId) => getRecord(fileId)); queuedLyricsIds.clear();
     queueMicrotask(() => startLyricsBatch(ids));
   }
-  if (job.state === 'completed' || job.state === 'canceled') {
+  if (!autoApply && !running) {
     for (const error of job.errors || []) {
       const key = `${job.id}:${error.path}:${error.code}`;
       if (!reportedJobErrors.has(key)) { reportedJobErrors.add(key); issue(`${error.path}: ${error.message}`, error.code); }
@@ -893,6 +920,93 @@ function updateJob(job) {
     }
   }
   if (wasSaving !== state.isSaving) renderSummary();
+}
+
+async function startAutoMatch() {
+  if (!state.selectedIds.size || autoMatchBatch) return;
+  if (matchStarting || matchApplying || [...activeJobs.values()].some((job) => job.type === 'metadata-match')) {
+    toast('Manual Match Review is still processing. Check Jobs before starting Auto Apply.', 'error');
+    return;
+  }
+  const snapshots = new Map([...state.selectedIds].map((fileId) => [fileId, matchDraftSnapshot(fileId)]));
+  const batch = { snapshots, jobId: null };
+  autoMatchBatch = batch;
+  const fileIds = [...snapshots.keys()];
+  const { job, progress } = await startJob(() => window.musicApp.match.startBatch(fileIds, 'auto-apply'), `Starting Auto Apply for ${fileIds.length} checked track(s)…`);
+  if (!job) {
+    if (autoMatchBatch === batch) autoMatchBatch = null;
+    return;
+  }
+  if (autoMatchBatch === batch) batch.jobId = job.id;
+  if (!progress) updateJob(job);
+  for (const provider of job.providers || []) {
+    if (!provider.available && provider.mode !== 'fingerprint') log(`${provider.displayName} unavailable: ${provider.reason}`);
+  }
+  setActivityExpanded(true);
+  $('[data-activity="jobs"]').click();
+}
+
+async function acceptMatchDraft(proposal) {
+  const batch = autoMatchBatch;
+  const hasJob = batch && (!batch.jobId || batch.jobId === proposal.jobId);
+  const snapshot = hasJob ? batch.snapshots.get(proposal.fileId) : null;
+  if (hasJob) batch.snapshots.delete(proposal.fileId);
+  const saving = previewPending || ((state.isSaving || $('#previewDialog').open) &&
+    state.currentPreview?.entries.some((entry) => entry.fileId === proposal.fileId));
+  const result = applyMatchDraft(proposal, snapshot, {
+    cancelled: cancellingJobs.has(proposal.jobId) || Date.now() >= proposal.expiresAt,
+    saving
+  });
+  const acknowledgement = guarded(async () => unwrap(await window.musicApp.match.acknowledgeDraft({ proposalId: proposal.proposalId, ...result })));
+  if (result.appliedFields.length) {
+    if (state.activeId === proposal.fileId) fillEditor(getRecord(proposal.fileId));
+    else renderSummary();
+  }
+  await acknowledgement;
+}
+
+function syncAutoApplyJob(job) {
+  if (autoMatchBatch && (!autoMatchBatch.jobId || autoMatchBatch.jobId === job.id)) {
+    autoMatchBatch.jobId = job.id;
+    if (job.item) autoMatchBatch.snapshots.delete(job.item.fileId);
+    if (job.state === 'completed' || job.state === 'canceled') autoMatchBatch = null;
+  }
+  const item = job.item;
+  if (!item) return;
+  const name = filenameFor(getRecord(item.fileId) || { absolutePath: item.path });
+  if (item.error) issue(`${name}: ${item.error.message}`, item.error.code, true);
+  const result = item.result;
+  if (!result) {
+    if (item.status === 'cancelled') log(`[Auto Match] ${name} — Cancelled during search.`);
+    return;
+  }
+  const reasons = {
+    DRAFT_CHANGED: 'The draft changed while matching',
+    SOURCE_CHANGED: 'The source changed while matching',
+    TRACK_REMOVED: 'The track left the current session',
+    SAVE_IN_PROGRESS: 'Preview & Save is in progress',
+    NO_CHANGES: 'The best match already matches the draft'
+  };
+  const warnings = [...result.providerErrors, ...(result.artworkErrors || [])];
+  const problems = warnings.map((error) => `${error.source} [${error.code}] ${error.message}`);
+  let issueCode = warnings[0]?.code;
+  if (item.status === 'no-match') {
+    issueCode = 'NO_MATCH';
+    problems.unshift('No eligible candidate. Select this track to review or retry Auto Match.');
+  } else if (item.status === 'failed') {
+    issueCode = 'MATCH_PROVIDERS_FAILED';
+    problems.unshift('Every available provider failed for this track.');
+  } else if (item.status === 'skipped' && result.reason !== 'NO_CHANGES') {
+    issueCode = result.reason;
+    problems.unshift(`${reasons[result.reason]}.`);
+  }
+  if (problems.length) issue(`${name} — ${problems.join(' · ')}`, issueCode, true);
+  const selection = result.selection;
+  if (selection) {
+    const selected = [selection.title, selection.artist.join(', '), selection.album].filter(Boolean).join(' · ');
+    const outcome = item.status === 'applied' ? `Applied to draft [${result.appliedFields.join(', ')}]` : reasons[result.reason] || 'Cancelled';
+    log(`[Auto Match] ${name} — ${selection.provider} · ${selected} (${selection.candidateId || 'no provider ID'}). Valid fields ${selection.fieldCount} · Release ${selection.releaseDate || 'unknown'} · Match Score ${selection.matchScore}. ${selection.reason}. ${outcome}.`);
+  }
 }
 
 function validateMatchSelection() {
@@ -919,6 +1033,7 @@ function createMatchReview(fileIds) {
 
 async function openMatchReview() {
   if (!validateMatchSelection()) return;
+  if (autoMatchBatch) { toast('Auto Apply is running. Check Jobs before starting Manual Match Review.', 'error'); return; }
   setMatchDialogMode('metadata');
   const selected = [...state.selectedIds];
   const current = state.matchReview;
@@ -1127,15 +1242,15 @@ function renderMatchComparison() {
 
 async function applySelection(fileId, selection) {
   const review = state.matchReview;
-  for (const [field, _label, value] of candidateFields(selection.candidate)) {
-    if (!selection.fields.has(field) || field === 'artwork') continue;
-    setDraftField(fileId, field, value);
-  }
+  const patch = Object.fromEntries(candidateFields(selection.candidate)
+    .filter(([field]) => field !== 'artwork' && selection.fields.has(field))
+    .map(([field, , value]) => [field, value]));
+  applyDraftPatch(fileId, patch);
   if (selection.fields.has('artwork') && selection.candidate.releaseId) {
     const cover = await guarded(async () => unwrap(await window.musicApp.match.coverUrl(selection.candidate.releaseId)));
     if (cover?.url) {
       const staged = await guarded(async () => unwrap(await window.musicApp.artwork.stageRemote(cover.url)), 'Downloading reviewed Cover Art Archive suggestion…');
-      if (staged && getRecord(fileId)) state.artworkOperations.set(fileId, { mode: 'replace', ...staged });
+      if (staged && getRecord(fileId)) setDraftArtwork(fileId, { mode: 'replace', ...staged });
     }
   }
   const reviewed = await guarded(async () => unwrap(await window.musicApp.metadata.markReviewed(fileId)));
@@ -1307,6 +1422,8 @@ function resetJobDisplay() {
   $('#jobProgressText').textContent = '0 / 0 tracks'; $('#jobCurrent').textContent = 'No active operation.'; $('#jobTiming').textContent = '';
   $('#savedLabel').textContent = 'Saved'; $('#skippedLabel').textContent = 'Skipped'; $('#conflictLabel').textContent = 'Conflict';
   $('#savedCount').textContent = '0'; $('#skippedCount').textContent = '0'; $('#failedCount').textContent = '0'; $('#jobConflictCount').textContent = '0';
+  $('#autoApplySkipped').hidden = true;
+  $('.result-counters').classList.remove('auto-apply-counters');
   $('#cancelJob').disabled = true;
 }
 
@@ -1338,6 +1455,7 @@ function clearSessionDisplay() {
   state.currentPage = 1; state.pageSize = DEFAULT_PAGE_SIZE;
   state.issues = []; state.currentPreview = null; state.selectedCandidate = null;
   state.matchReview = null;
+  autoMatchBatch?.snapshots.clear();
   reportedLyricsResults.clear();
   queuedLyricsIds.clear();
   lyricsRequests.clear();
@@ -1415,9 +1533,7 @@ function selectSettingsPage(name) {
   $('.settings-scroll').scrollTop = 0;
 }
 
-function bindSelectionMenu() {
-  const button = $('#selectionButton');
-  const menu = $('#selectionMenu');
+function bindActionMenu(button, menu) {
   const enabledItems = () => [...menu.querySelectorAll('button:not(:disabled)')];
   const close = (restoreFocus = false) => {
     if (menu.hidden) return;
@@ -1435,6 +1551,12 @@ function bindSelectionMenu() {
     enabledItems()[0]?.focus();
   };
   button.addEventListener('click', () => menu.hidden ? open() : close(true));
+  button.addEventListener('keydown', (event) => {
+    if (event.key !== 'ArrowDown' && event.key !== 'ArrowUp') return;
+    event.preventDefault();
+    open();
+    if (event.key === 'ArrowUp') enabledItems().at(-1)?.focus();
+  });
   menu.addEventListener('click', (event) => { if (event.target.closest('button')) close(true); }, true);
   menu.addEventListener('keydown', (event) => {
     if (event.key === 'Escape' || event.key === 'Tab') {
@@ -1474,7 +1596,8 @@ function renderWorkerStatus(worker) {
 }
 
 function bindEvents() {
-  bindSelectionMenu();
+  bindActionMenu($('#selectionButton'), $('#selectionMenu'));
+  bindActionMenu($('#matchButton'), $('#matchMenu'));
   $('#toggleInspector').addEventListener('click', () => setInspectorExpanded($('#editorPanel').hidden));
   $('#commandsButton').addEventListener('click', openCommands);
   $('#commandQuery').addEventListener('input', syncCommands);
@@ -1565,8 +1688,19 @@ function bindEvents() {
   ['Artist', 'Album', 'Genre', 'Date'].forEach((name) => $(`#batch${name}Mode`).addEventListener('change', (event) => { const input = $(`#batch${name}Value`); input.disabled = event.target.value !== 'REPLACE'; input.placeholder = event.target.value === 'CLEAR' ? '(will clear field)' : ''; }));
   $('#batchArtworkReplace').addEventListener('click', stageBatchArtwork); $('#batchArtworkRemove').addEventListener('click', removeBatchArtwork);
   $('#previewBatch').addEventListener('click', () => previewSave(true)); $('#confirmSave').addEventListener('click', confirmPreview);
-  $('#cancelJob').addEventListener('click', async () => { if (state.currentJob) await guarded(async () => unwrap(await window.musicApp.jobs.cancel(state.currentJob.id))); });
-  $('#matchButton').addEventListener('click', openMatchReview); $('#searchMatches').addEventListener('click', searchMatches); $('#fingerprintMatch').addEventListener('click', fingerprintMatch); $('#applyMatch').addEventListener('click', applyMatch); $('#applyReviewedMatches').addEventListener('click', applyReviewedMatches);
+  $('#cancelJob').addEventListener('click', async () => {
+    const job = state.currentJob;
+    if (!job) return;
+    cancellingJobs.add(job.id);
+    renderJob(job);
+    const result = await guarded(async () => unwrap(await window.musicApp.jobs.cancel(job.id)));
+    if (!result?.canceled) {
+      cancellingJobs.delete(job.id);
+      if (state.currentJob?.id === job.id) renderJob(state.currentJob);
+    }
+  });
+  $('#manualMatch').addEventListener('click', openMatchReview); $('#autoApplyMatch').addEventListener('click', startAutoMatch);
+  $('#searchMatches').addEventListener('click', searchMatches); $('#fingerprintMatch').addEventListener('click', fingerprintMatch); $('#applyMatch').addEventListener('click', applyMatch); $('#applyReviewedMatches').addEventListener('click', applyReviewedMatches);
   $('#searchLyrics').addEventListener('click', () => searchLyrics());
   $('#reviewLyrics').addEventListener('click', openLyricsReview);
   $('#keepExistingLyrics').addEventListener('click', () => {
@@ -1697,6 +1831,7 @@ async function initialize() {
   else renderWorkerStatus({ ready: false });
   await reloadLibrary();
   window.musicApp.jobs.onProgress(updateJob);
+  window.musicApp.match.onDraftProposal(acceptMatchDraft);
   window.musicApp.library.onRecordUpdated((update) => {
     const record = update?.record || update;
     if (!record?.fileId) return;
