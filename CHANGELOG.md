@@ -1,5 +1,16 @@
 # Changelog
 
+## [1.0.2]
+
+### Added
+
+- Added Auto Apply Best Match for up to 500 checked tracks. The batch preserves edits made while matching is in progress.
+
+### Changed
+
+- Prioritize artwork for visible tracks and load the rest of the page in the background.
+- Report batch progress in Jobs, selected matches in Logs, and tracks that need review in Issues.
+
 ## [1.0.1]
 
 ### Added

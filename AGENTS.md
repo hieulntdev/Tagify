@@ -47,7 +47,9 @@ Sau mỗi thay đổi code hoặc cấu hình ảnh hưởng ứng dụng, tạo
 
 Thực hiện RELEASE BUILD khi user yêu cầu “clean source và build final”, yêu cầu rõ ràng bản final/release hoặc yêu cầu nâng version theo mục 8.4. Workflow này thay thế TEST BUILD cho lượt thực hiện. Mặc định build đủ các đích được hỗ trợ ở mục 1. Nếu user chỉ định đích, áp dụng đúng phạm vi đóng gói đó. Quy định trong `AGENTS.md` về dọn TEST, vị trí gói và hồ sơ thử nghiệm, cũng như ký bản cá nhân, được ưu tiên khi `README.md` hướng dẫn khác.
 
-1. Xác định version theo mục 8.4. Nếu đổi version, đồng bộ cấu hình và tài liệu theo mục 8.5 rồi dùng tên thư mục theo mục 8.6.
+**Bắt buộc tăng version trước khi build.** Yêu cầu “clean source và build final” tự động bao gồm yêu cầu tăng version, kể cả khi user chỉ định một đích hoặc không nhắc đến version. Nếu source đang ở `1.0.1` và user không chỉ định version đích, phải nâng lên `1.0.2` và lưu gói mới trong thư mục `1.0.2/`. Chỉ giữ version hiện hành khi user yêu cầu rõ ràng giữ nguyên version hoặc build lại đúng version đó.
+
+1. Đối chiếu version hiện hành trong source theo mục 8.5. Xác định version đích một lần cho cả lượt RELEASE theo mục 8.4, cập nhật và kiểm tra lại mọi vị trí theo mục 8.5 trước khi chạy lệnh build đầu tiên. Dùng chung version đích cho mọi hệ điều hành, kiến trúc và lần thử lại trong lượt này. Nếu version chưa đồng bộ hoặc chưa tăng theo yêu cầu, phải sửa trước khi build. Dùng tên thư mục theo mục 8.6.
 2. Trước khi build, dọn toàn bộ cây `build/test/`, gồm mọi artifact, file và thư mục do kiểm thử sinh ra ở tất cả hệ điều hành, kiến trúc và version, kể cả khi chỉ build một đích. Chuyển hồ sơ runtime cũ cần giữ ra ngoài cây này theo mục 4 trước khi dọn. Dọn thêm report, screenshot, cache và output build tạm trong phạm vi yêu cầu, gồm các bundle cũ do Tauri tạo trong `src-tauri/target/release/bundle/`. Giữ source, cấu hình, lockfile, tài nguyên, script build và các bản RELEASE hiện có.
 3. Tạo thư mục làm việc mới cho từng lượt đóng gói và từng đích bên dưới `build/release/.staging/`. Đặt `CARGO_TARGET_DIR` riêng cho lệnh build thành đường dẫn tuyệt đối đến thư mục đó để Tauri sinh gói final trong vùng `build/release/`. Lấy các gói mới từ thư mục `bundle/` dưới output `release/` mà Tauri báo trong lượt build, bao gồm thư mục target triple nếu có. Lượt RELEASE phải dùng đường dẫn này thay cho `src-tauri/target/release/bundle/`, kể cả các thư mục con `macos/` và `dmg/`. [Cấu hình output của Cargo](https://doc.rust-lang.org/cargo/reference/environment-variables.html)
 4. Build mới từ source bằng lệnh native ở mục 2. Tagify dùng cá nhân. Với macOS, dùng cấu hình Tauri mặc định để ký ad-hoc và giữ `hardenedRuntime: false` cho worker nạp Python. Chạy lệnh mà không truyền overlay `src-tauri/tauri.macos.release.conf.json` hay các biến môi trường dành cho chứng chỉ Apple và notarization. Build cá nhân bỏ bước tìm, sử dụng hoặc kiểm tra **Developer ID Application**, cùng với notarization trên macOS và Authenticode trên Windows.
@@ -75,7 +77,7 @@ Thực hiện RELEASE BUILD khi user yêu cầu “clean source và build final�
 | --- | --- | --- |
 | Fix bug, cập nhật code hoặc cấu hình ứng dụng | TEST BUILD | `build/test/<os>/<arch>/<version>/` |
 | Cập nhật UI hoặc phát triển tính năng | TEST BUILD | `build/test/<os>/<arch>/<version>/` |
-| Clean source và build final, hoặc yêu cầu build final/release | RELEASE BUILD sau khi dọn toàn bộ `build/test/` | `build/release/<os>/<arch>/<version>/` |
+| Clean source và build final, hoặc yêu cầu build final/release | Tăng version theo mục 8.4, dọn toàn bộ `build/test/` rồi RELEASE BUILD | `build/release/<os>/<arch>/<version>/` theo version đích |
 | Nâng version | RELEASE BUILD sau khi dọn toàn bộ `build/test/` và output tạm | `build/release/<os>/<arch>/<version>/` theo version mới |
 | Chỉ phân tích, tư vấn hoặc sửa tài liệu không ảnh hưởng ứng dụng | Không bắt buộc build | — |
 
@@ -88,6 +90,7 @@ Khi một yêu cầu có cả thay đổi code và chỉ định build final, ư
 - [ ] Đã kiểm tra kích thước, cấu trúc gói và sự có mặt của các sidecar. Kết quả hiện tại chỉ tính artifact tạo từ lần build này.
 - [ ] Đã kiểm tra cài đặt hoặc khởi chạy và việc tạo hoặc sử dụng profile riêng trên những đích có môi trường phù hợp. Ghi rõ các bước chưa thể kiểm tra.
 - [ ] Dữ liệu người dùng được bảo vệ trong quá trình clean, đóng gói và chạy thử.
+- [ ] Với RELEASE, đã đối chiếu version trước và sau khi cập nhật theo mục 8.4, ghi cả hai version trong báo cáo và xác minh mọi gói dùng chung version đích.
 - [ ] Với RELEASE, đã dọn toàn bộ `build/test/` và thư mục làm việc của lượt build. Gói final hợp lệ nằm trong `build/release/<os>/<arch>/<version>/` với version khớp với source và metadata gói.
 - [ ] Đã báo cáo kết quả theo từng đích, bao gồm đường dẫn thực tế và blocker nếu có đích chưa hoàn thành.
 
@@ -162,8 +165,9 @@ Ví dụ vòng đời của version
 
 ### 8.4. Chính sách cập nhật version
 
-- Chỉ tăng version khi người dùng yêu cầu hoặc quy trình release hiện hành có yêu cầu tăng version. Mặc định dùng version hiện hành khi fix bug, cập nhật tính năng hoặc tạo TEST BUILD.
-- Nếu người dùng chỉ định rõ version đích, ưu tiên version đó với điều kiện đáp ứng mục 8.1. Trong các trường hợp tăng version còn lại, áp dụng mục 8.2 và không bỏ qua version trung gian.
+- Mỗi yêu cầu RELEASE BUILD mới, bao gồm “clean source và build final”, “build final”, “build release” hoặc “nâng version”, mặc định tăng đúng một bước theo mục 8.2. Nếu user yêu cầu cả tăng version và build final trong cùng một lượt, chỉ tăng một lần.
+- Nếu user chỉ định version đích hợp lệ theo mục 8.1, dùng version đó. Chỉ build lại version hiện hành khi user yêu cầu rõ ràng giữ nguyên version hoặc build lại đúng version đó.
+- Mặc định dùng version hiện hành khi fix bug, cập nhật tính năng hoặc tạo TEST BUILD.
 - Không tự ý tăng `MAJOR` hoặc `MINOR` dựa trên mức độ thay đổi của source code.
 - Khi người dùng yêu cầu nâng version, áp dụng RELEASE BUILD theo mục 3. Dọn cả artifact còn lại ở thư mục `test/` cũ. Sau khi clean và đồng bộ version, build mới cho các đích trong phạm vi yêu cầu.
 
