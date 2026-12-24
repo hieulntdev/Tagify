@@ -2,8 +2,8 @@
   "$schema": "https://schema.tauri.app/config/2",
   "productName": "Tagify",
   "mainBinaryName": "Tagify",
-  "version": "1.0.2",
-  "identifier": "com.musicmetadataeditor.tauri",
+  "version": "1.0.3",
+  "identifier": "com.tagify.tauri",
   "build": {
     "beforeDevCommand": {
       "script": "npm run prepare:desktop",

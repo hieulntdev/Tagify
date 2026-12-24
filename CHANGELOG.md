@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.0.3]
+
+### Changed
+
+- Use the `com.tagify.tauri` profile for both development and packaged builds. Existing data stays in the previous profile.
+- Require a separate absolute data directory for ephemeral WebView sessions. Honor the data directory override only in those sessions.
+
 ## [1.0.2]
 
 ### Added

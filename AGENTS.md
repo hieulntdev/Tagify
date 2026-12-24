@@ -1,188 +1,713 @@
 # AGENTS.md — Tagify Project Rules
 
-## 1. Phạm vi và cấu trúc build
+## 1. PROJECT OVERVIEW
 
-- Áp dụng cho toàn bộ repository Tagify và mọi module. `rootfolder` là thư mục gốc của repository.
-- Giữ nguyên logic nghiệp vụ và hành vi ngoài phạm vi yêu cầu. Không đổi kiến trúc, framework hoặc dependency chỉ để đổi vị trí output.
-- Kiểm tra tính nhất quán của version theo mục 8 trước khi build. TEST và RELEASE dùng chung source và quy trình đóng gói Tauri.
-- Đóng gói trên máy hoặc runner đúng hệ điều hành và kiến trúc đích trong bảng dưới đây, với cả hai sidecar `music-backend` và `metadata-worker` cùng kiến trúc.
+Tagify là ứng dụng desktop local-first dùng để quản lý,
+kiểm tra và chỉnh sửa metadata của file nhạc.
 
-| Hệ điều hành | Kiến trúc | Định dạng artifact |
+### Technology Stack
+
+- Desktop: Tauri v2, Rust.
+- Frontend: HTML, CSS, JavaScript, System WebView.
+- Backend: Node.js.
+- Metadata Worker: Python, Mutagen.
+- Local Storage: JSON, SQLite.
+- Sidecars: music-backend, metadata-worker.
+
+### Project Structure
+
+| Path | Responsibility |
+| --- | --- |
+| src/renderer/ | Frontend, UI, application state |
+| src/tauri/ | Bridge giữa frontend và Tauri |
+| src/shared/ | Constants và schemas dùng chung |
+| src/main/ | Backend workflow |
+| src-tauri/ | Native application, security, packaging |
+| backend/ | Python metadata processing |
+| scripts/ | Build và automation |
+| tests/ | Automated tests |
+| DESIGN.md | UI/UX design system |
+| README.md | Development và technical documentation |
+| CHANGELOG.md | Release history |
+
+### Scope
+
+- Áp dụng cho toàn bộ repository và các module của Tagify.
+- Sử dụng thư mục gốc repository làm rootfolder.
+- Tuân thủ yêu cầu hiện tại của user.
+- Đọc các quy tắc bổ sung trong thư mục liên quan nếu có.
+- Không tự mở rộng phạm vi công việc.
+
+
+## 2. GENERAL DEVELOPMENT RULES
+
+### Before Implementation
+
+- Kiểm tra git status và các thay đổi hiện có.
+- Đọc source, configuration, documentation và test liên quan.
+- Hiểu workflow hiện tại trước khi chỉnh sửa.
+- Xác định nguyên nhân gốc khi xử lý bug.
+- Xác định các thành phần có thể bị ảnh hưởng.
+- Chỉ đọc các file cần thiết; tránh phân tích lại toàn bộ
+  repository nếu không cần.
+
+### During Implementation
+
+- Ưu tiên giải pháp đơn giản, ổn định và dễ bảo trì.
+- Chỉnh sửa trong phạm vi nhỏ nhất đáp ứng yêu cầu.
+- Tái sử dụng component, service, API và utility hiện có.
+- Không tạo implementation trùng lặp.
+- Không hardcode dữ liệu giả để che giấu lỗi.
+- Không bỏ qua validation hoặc exception để build thành công.
+- Không tạo workaround tạm thời thay cho việc sửa nguyên nhân.
+- Không tự ý thay đổi chức năng không liên quan.
+- Không tự ý thêm hoặc nâng cấp dependency.
+- Không refactor toàn bộ file hoặc module nếu không cần thiết.
+
+### Task Scope
+
+- Nếu user chỉ yêu cầu phân tích, tư vấn, review hoặc thiết kế:
+  không chỉnh sửa source và không build.
+- Nếu user yêu cầu sửa code: thực hiện implementation,
+  validation và TEST BUILD theo mục 9.
+- Nếu phát hiện lỗi ngoài phạm vi: ghi nhận trong báo cáo,
+  không tự ý mở rộng nhiệm vụ.
+
+
+## 3. CODE QUALITY & ARCHITECTURE
+
+### Architecture
+
+- Giữ nguyên kiến trúc Tauri và các tầng hiện có.
+- Renderer chịu trách nhiệm UI và application state.
+- Bridge quản lý giao tiếp giữa frontend và Tauri.
+- Tauri chịu trách nhiệm native operation và app lifecycle.
+- Workflow backend quản lý business logic và jobs.
+- Metadata worker xử lý đọc, ghi và xác minh metadata.
+- Không chuyển business logic sang UI nếu không cần thiết.
+- Không phá vỡ IPC, command, event hoặc JSON contract hiện có.
+- Giữ tương thích với các profile và file đã được xử lý
+  bởi version trước.
+
+### Code Quality
+
+- Tuân thủ coding convention của module đang chỉnh sửa.
+- Đặt tên biến, hàm và component rõ nghĩa.
+- Ưu tiên code đơn giản thay vì abstraction không cần thiết.
+- Xử lý null, undefined, empty data và invalid input.
+- Xử lý lỗi asynchronous và worker failure đầy đủ.
+- Không bỏ qua lỗi hoặc trả về success giả.
+- Chỉ thêm comment khi cần giải thích logic phức tạp.
+- Xóa code và import không còn được sử dụng trong phạm vi sửa.
+- Không tự format lại toàn bộ repository.
+
+### Dependency Management
+
+- Ưu tiên thư viện và công cụ hiện có.
+- Giữ nguyên lockfile nếu thay đổi không liên quan dependency.
+- Chỉ thêm dependency khi thực sự cần thiết.
+- Giải thích lý do nếu cần thay đổi dependency hoặc kiến trúc.
+- Không tự ý migration framework hoặc runtime.
+
+
+## 4. UI/UX RULES
+
+### Design System
+
+- Sử dụng DESIGN.md làm tài liệu UI/UX chính.
+- Tái sử dụng component, icon và design token hiện có.
+- Giữ nhất quán typography, spacing, border, màu sắc.
+- Đảm bảo Light Mode và Dark Mode hoạt động đúng.
+- Không thêm UI hoặc nội dung ngoài yêu cầu.
+- Không thay đổi layout và workflow của module không liên quan.
+- Không thay đổi design system chỉ để sửa một component.
+
+### Interaction
+
+- Hỗ trợ loading, empty, error, success và disabled state.
+- Hiển thị progress cho tác vụ xử lý hàng loạt.
+- Hỗ trợ cancel khi workflow hiện có cho phép.
+- Không block UI trong quá trình xử lý dữ liệu.
+- Ngăn thao tác trùng lặp ngoài ý muốn.
+- Giữ nhất quán keyboard shortcut và selection behavior.
+- Đảm bảo focus, tooltip và feedback hoạt động đúng.
+- Kiểm tra layout khi thay đổi kích thước cửa sổ.
+
+### Data Grid
+
+- Giữ nguyên sorting, filtering, selection và pagination.
+- Tôn trọng page size do user cấu hình.
+- Cập nhật row và cell khi dữ liệu thay đổi mà không yêu cầu
+  user click thủ công để refresh.
+- Không reset selection, scroll hoặc column configuration
+  nếu không cần thiết.
+- Không tự ý thay đổi thứ tự hoặc trạng thái các cột.
+- Album cover phải được load theo vòng đời của grid,
+  không phụ thuộc vào thao tác chọn từng row.
+
+
+## 5. PERFORMANCE & RESOURCE MANAGEMENT
+
+### General Performance
+
+- Ưu tiên ứng dụng nhẹ, responsive và tiết kiệm tài nguyên.
+- Không thực hiện computation nặng trên UI thread.
+- Tránh render lại toàn bộ UI nếu chỉ thay đổi một phần.
+- Không đọc lại file hoặc gọi backend khi không cần thiết.
+- Giới hạn concurrency cho I/O và batch processing.
+- Giải phóng listener, timer, request và resource không còn dùng.
+- Không tạo polling loop hoặc background job không cần thiết.
+
+### Data Grid & Artwork
+
+- Giữ cơ chế pagination hoặc virtualization hiện có.
+- Load cover bất đồng bộ cho các row thuộc trang hiện tại.
+- Ưu tiên các row đang hiển thị trong viewport.
+- Không tải artwork của toàn bộ thư viện cùng lúc.
+- Tái sử dụng cache nếu còn hợp lệ.
+- Deduplicate các request artwork trùng nhau.
+- Invalid cache khi artwork hoặc file dữ liệu thay đổi.
+- Giới hạn kích thước cache và bộ nhớ sử dụng.
+- Không để kết quả request cũ ghi đè dữ liệu mới.
+
+### Metadata Providers
+
+- Giữ bounded concurrency và provider rate limit.
+- Sử dụng timeout, cancellation và retry có giới hạn.
+- Cô lập lỗi theo từng provider và từng track.
+- Không để lỗi một track làm dừng toàn bộ batch.
+- Không gửi request trùng lặp hoặc retry vô hạn.
+- Không tự ý bổ sung provider hoặc truyền thêm dữ liệu
+  người dùng ra bên ngoài.
+
+### Auto Match
+
+- Giữ nguyên quy tắc xác định track identity và version.
+- Chỉ xếp hạng các candidate hợp lệ.
+- Ưu tiên số lượng metadata field hợp lệ.
+- Nếu bằng nhau, ưu tiên release date mới hơn.
+- Tiếp tục áp dụng Match Score và stable identity
+  theo logic hiện có.
+- Không ghi đè thay đổi thủ công mới hơn của user.
+- Không thay đổi ranking hoặc batch limit khi chưa được yêu cầu.
+- Giữ trạng thái, provenance, progress và log của từng track.
+
+
+## 6. DATA PROTECTION & APPLICATION SAFETY
+
+Đây là các quy tắc bắt buộc nhằm bảo vệ dữ liệu của Tagify.
+
+### Audio Files
+
+- File nhạc nguồn luôn được xem là read-only.
+- Không ghi, xóa, đổi tên, di chuyển hoặc thay thế file nguồn.
+- Scan, Auto Match và chỉnh sửa metadata chỉ thay đổi draft.
+- Chỉ ghi file thông qua workflow Preview & Save hiện có.
+- Yêu cầu Output Folder hợp lệ trước khi save.
+- Không lưu hoặc khôi phục Output Folder giữa các session.
+- Không cho phép Output Folder chồng lấn cây thư mục nguồn.
+- Xác minh lại source file và destination trước khi ghi.
+- Không ghi đè file đã tồn tại.
+- Xử lý symlink, path traversal và duplicate filename an toàn.
+- Giữ atomic write và validation trước khi publish output.
+
+### Metadata Integrity
+
+- Chỉ cập nhật các field được user lựa chọn.
+- Giữ metadata, custom tag và artwork không liên quan.
+- Không tự ý xóa metadata hiện có.
+- Không tự ý thay đổi codec, duration, bitrate, sample rate,
+  bit depth hoặc channels của audio.
+- Không re-encode audio khi chỉ chỉnh sửa metadata.
+- Giữ kiểm tra audio integrity và encoded audio hash hiện có.
+- Không thay đổi chính sách read-only của WAV nếu chưa được yêu cầu.
+- Giữ tương thích với format metadata và lyrics hiện có.
+- Không ghi đè file LRC hoặc output đã tồn tại.
+
+### Application Profiles
+
+Tagify dùng application identifier `com.tagify.tauri` cho cả
+bản debug và bản đóng gói. Tauri xác định profile theo hệ điều hành.
+
+Windows:
+
+    %APPDATA%\com.tagify.tauri
+
+macOS:
+
+    ~/Library/Application Support/com.tagify.tauri
+
+Profile cũ `com.musicmetadataeditor.tauri` được bảo toàn.
+Chỉ chuyển dữ liệu từ profile cũ khi user cho phép.
+
+- Không thay đổi profile path khi nâng version.
+- Không tự ý xóa hoặc reset Settings, SQLite, cache,
+  audit data hoặc provider credentials.
+- Không hardcode, commit hoặc ghi credential vào log.
+- Không sao chép dữ liệu runtime giữa các môi trường
+  khi chưa được user cho phép.
+- Bảo vệ mọi profile trong quá trình build và clean.
+
+### Test Profiles
+
+- Không sử dụng profile thực tế của user để smoke test.
+- Đặt MUSIC_METADATA_DATA_DIR thành đường dẫn tuyệt đối
+  tới profile kiểm thử riêng.
+- Khi chạy Tauri với profile kiểm thử, đặt thêm
+  MUSIC_METADATA_WEBVIEW_EPHEMERAL=1 để bật override.
+- Đặt profile kiểm thử ngoài cây build/.
+
+Ví dụ:
+
+    Windows:
+    %LOCALAPPDATA%\Tagify Build Checks\x64\data\
+
+    macOS:
+    ~/Library/Application Support/Tagify Build Checks/<arch>/data/
+
+- Nếu phát hiện profile cũ trong build/, bảo toàn dữ liệu
+  trước khi clean.
+- Nếu không thể xác minh profile an toàn, dừng thao tác
+  liên quan và báo blocker.
+
+
+## 7. GIT & SOURCE CONTROL RULES
+
+### Git
+
+- Kiểm tra git status trước khi thay đổi source.
+- Kiểm tra git diff sau khi hoàn thành.
+- Bảo vệ các thay đổi chưa commit của user.
+- Không tự ý hoàn tác thay đổi ngoài phạm vi yêu cầu.
+- Không tự động commit, push, tạo tag hoặc GitHub Release.
+- Không tự ý tạo, xóa hoặc chuyển branch.
+- Không sử dụng thao tác phá hủy Git history hoặc dữ liệu
+  khi chưa được user cho phép.
+
+### Source Files
+
+Luôn giữ:
+
+- Application source code.
+- Configuration và manifests.
+- Dependency lockfiles.
+- Build scripts.
+- Resources và icons.
+- Test source code.
+- Documentation và release history.
+
+Không commit:
+
+- Build artifacts.
+- Runtime profiles.
+- Credentials và secrets.
+- Installed dependencies.
+- Generated caches.
+- Temporary diagnostic files.
+
+Đảm bảo .gitignore loại trừ:
+
+    /build/test/
+    /build/release/
+
+Chỉ chỉnh sửa .gitignore khi cần thiết.
+
+
+## 8. VERSION MANAGEMENT
+
+### Version Format
+
+Tagify sử dụng Custom Sequential Versioning:
+
+    MAJOR.MINOR.PATCH
+
+- MAJOR: số nguyên không âm.
+- MINOR: từ 0 đến 9.
+- PATCH: từ 0 đến 9.
+- Không sử dụng số 0 thừa ở đầu mỗi thành phần.
+
+### Increment Rules
+
+- PATCH < 9: tăng PATCH thêm 1.
+- PATCH = 9 và MINOR < 9:
+  đặt PATCH = 0, tăng MINOR thêm 1.
+- PATCH = 9 và MINOR = 9:
+  đặt PATCH = 0, MINOR = 0, tăng MAJOR thêm 1.
+
+Ví dụ:
+
+    1.1.8 -> 1.1.9
+    1.1.9 -> 1.2.0
+    1.9.9 -> 2.0.0
+    2.9.9 -> 3.0.0
+
+Không sử dụng:
+
+    1.1.10
+    1.10.0
+    2.1.10
+
+### Version Policy
+
+| Workflow | Version |
+| --- | --- |
+| Fix bug | Giữ nguyên |
+| Update UI | Giữ nguyên |
+| New feature | Giữ nguyên |
+| TEST BUILD | Giữ nguyên |
+| RELEASE BUILD mới | Tăng đúng một bước |
+| Version được user chỉ định | Sử dụng version đó |
+| Retry RELEASE BUILD | Giữ version đích |
+
+- Không tự tăng version dựa trên mức độ thay đổi source.
+- Yêu cầu clean source và build final mặc định tăng version.
+- Yêu cầu nâng version mặc định thực hiện RELEASE BUILD.
+- Nếu user yêu cầu nâng version và build final trong cùng
+  một nhiệm vụ, chỉ tăng version một lần.
+- Khi RELEASE thất bại, tiếp tục retry cùng version đích,
+  kể cả ở session tiếp theo.
+- Nếu không xác định được đây là retry hay RELEASE mới,
+  xác nhận với user trước khi tăng version.
+
+### Version Synchronization
+
+Kiểm tra các vị trí chứa version của Tagify, bao gồm:
+
+- package.json
+- package-lock.json
+- src-tauri/Cargo.toml
+- src-tauri/Cargo.lock (package tagify)
+- src-tauri/tauri.conf.json
+- backend/worker.py (WORKER_VERSION)
+- src/main/index.js (version dự phòng cho LRCLIB User-Agent
+  khi thiếu MUSIC_METADATA_APP_VERSION)
+- Build configuration
+- README.md
+- CHANGELOG.md
+- src/renderer/index.html (version label #appVersion ở footer)
+- Application và installer metadata
+
+Chỉ đồng bộ version thuộc Tagify.
+Không thay đổi version của dependency hoặc release history.
+Không hardcode version hiện tại trong AGENTS.md.
+
+
+## 9. BUILD & RELEASE WORKFLOW
+
+### 9.1 Workflow Selection
+
+| User Request | Required Workflow |
+| --- | --- |
+| Fix bug / Update code | TEST BUILD |
+| Update UI / New feature | TEST BUILD |
+| Build test | TEST BUILD |
+| Clean source và build final | RELEASE BUILD |
+| Build final / Build release | RELEASE BUILD |
+| Nâng version | RELEASE BUILD |
+| Retry release | RELEASE BUILD, không tăng version |
+| Chỉ phân tích / Thiết kế | Không build |
+| Sửa tài liệu | Không build |
+
+- RELEASE BUILD thay thế TEST BUILD trong cùng nhiệm vụ.
+- Chỉ thực hiện cả hai khi user yêu cầu.
+- Thực hiện đóng gói sau khi hoàn thành các thay đổi,
+  không build lại sau mỗi lần chỉnh sửa nhỏ.
+
+### 9.2 Supported Targets
+
+| OS | Architecture | Artifacts |
 | --- | --- | --- |
-| `windows` | `x64` | NSIS `*-setup.exe`, WiX `.msi` |
-| `macos` | `arm64` (Apple Silicon) | `.app`, `.dmg` |
-| `macos` | `x64` (Intel) | `.app`, `.dmg` |
+| windows | x64 | NSIS -setup.exe, WiX .msi |
+| macos | arm64 | .app, .dmg |
+| macos | x64 | .app, .dmg |
 
-Cấu trúc chứa artifact đã xác minh, với `1.1.0` làm ví dụ.
+- Build trên môi trường native phù hợp.
+- Application và cả hai sidecar phải cùng kiến trúc.
+- TEST BUILD mặc định chỉ build cho OS và architecture hiện tại.
+- RELEASE BUILD mặc định hướng tới toàn bộ supported targets.
+- Nếu user chỉ định target, chỉ build target đó.
+- Chỉ sử dụng runner đã có và được phép truy cập.
+- Nếu thiếu môi trường native, báo BLOCKED cho target tương ứng.
+- Không giả lập kết quả hoặc sử dụng artifact cũ.
 
-```text
-<rootfolder>/build/
-├── test/
-│   ├── windows/x64/1.1.0/
-│   └── macos/
-│       ├── arm64/1.1.0/
-│       └── x64/1.1.0/
-└── release/
-    ├── windows/x64/1.1.0/
-    └── macos/
-        ├── arm64/1.1.0/
-        └── x64/1.1.0/
-```
+### 9.3 Artifact Structure
 
-- Tạo thư mục cho từng đích khi có artifact mới hợp lệ. Giữ tên do Tauri tạo, bao gồm cả tên thư mục bundle `.app`. Không thêm timestamp, `-new`, `-fixed`, `-v2` hoặc `(1)` để phân biệt các lần build.
-- Dùng đúng loại gói cho từng đích. Giữ nguyên cấu trúc của `.app` và các thành phần đi kèm. EXE do NSIS tạo là bộ cài và phải giữ hậu tố `-setup.exe`.
-- TEST và bản debug phục vụ kiểm thử nội bộ như layout smoke có thể dùng output trung gian mặc định của toolchain. RELEASE dùng thư mục đóng gói riêng trong `build/release/` theo mục 3. Các file trung gian khác như sidecar đang được tạo vẫn do toolchain quản lý.
+    build/
+    ├── test/
+    │   ├── windows/x64/<version>/
+    │   └── macos/
+    │       ├── arm64/<version>/
+    │       └── x64/<version>/
+    └── release/
+        ├── windows/x64/<version>/
+        └── macos/
+            ├── arm64/<version>/
+            └── x64/<version>/
 
-## 2. TEST BUILD — Build sau mỗi lần cập nhật code
+- Giữ tên và cấu trúc artifact do Tauri tạo.
+- Không thêm timestamp, -new, -fixed hoặc (1) vào tên final.
+- Giữ cấu trúc đầy đủ của bundle .app.
+- Chỉ thay artifact sau khi bộ gói mới được xác minh.
+- Không xóa RELEASE của version khác.
 
-Sau mỗi thay đổi code hoặc cấu hình ảnh hưởng ứng dụng, tạo TEST BUILD từ source mới nhất cho các đích ở mục 1. Nếu user chỉ định hệ điều hành hoặc kiến trúc, áp dụng đúng phạm vi đó. Nếu lượt thực hiện thuộc workflow RELEASE, áp dụng mục 3.
+### 9.4 Build Commands
 
-1. Kiểm tra version hiện hành và chạy các kiểm tra phù hợp với thay đổi, ví dụ compile hoặc test liên quan.
-2. Dùng lệnh tương ứng từ `README.md`. Trên Windows x64 chạy `npm run build -- --bundles nsis,msi -- --locked`. Trên từng kiến trúc macOS chạy `npm run build -- --bundles app,dmg -- --locked`.
-3. Xác minh các gói mới trong thư mục bundle của Tauri, mặc định là `src-tauri/target/release/bundle/`, rồi đưa vào `build/test/<os>/<arch>/<version>/`. Chỉ thay artifact TEST cùng đích và version khi bộ gói mới đã build thành công và được kiểm tra. Bảo vệ các bản RELEASE trong suốt workflow TEST.
-4. Kiểm tra khởi chạy với hồ sơ riêng theo mục 4 nếu có môi trường phù hợp. Báo cáo version, artifact và kết quả kiểm tra theo từng đích.
-5. Nếu một đích gặp lỗi hoặc thiếu môi trường native phù hợp, hoàn thành các đích còn lại và báo blocker cụ thể. Artifact cũ không được tính vào kết quả lần build hiện tại.
+Ưu tiên các script thực tế trong package.json, scripts/
+và hướng dẫn hiện hành tại README.md.
 
-## 3. RELEASE BUILD — Clean source và build bản phát hành
+Windows x64:
 
-Thực hiện RELEASE BUILD khi user yêu cầu “clean source và build final”, yêu cầu rõ ràng bản final/release hoặc yêu cầu nâng version theo mục 8.4. Workflow này thay thế TEST BUILD cho lượt thực hiện. Mặc định build đủ các đích được hỗ trợ ở mục 1. Nếu user chỉ định đích, áp dụng đúng phạm vi đóng gói đó. Quy định trong `AGENTS.md` về dọn TEST, vị trí gói và hồ sơ thử nghiệm, cũng như ký bản cá nhân, được ưu tiên khi `README.md` hướng dẫn khác.
+    npm run build -- --bundles nsis,msi -- --locked
 
-**Bắt buộc tăng version trước khi build.** Yêu cầu “clean source và build final” tự động bao gồm yêu cầu tăng version, kể cả khi user chỉ định một đích hoặc không nhắc đến version. Nếu source đang ở `1.0.1` và user không chỉ định version đích, phải nâng lên `1.0.2` và lưu gói mới trong thư mục `1.0.2/`. Chỉ giữ version hiện hành khi user yêu cầu rõ ràng giữ nguyên version hoặc build lại đúng version đó.
+macOS native:
 
-1. Đối chiếu version hiện hành trong source theo mục 8.5. Xác định version đích một lần cho cả lượt RELEASE theo mục 8.4, cập nhật và kiểm tra lại mọi vị trí theo mục 8.5 trước khi chạy lệnh build đầu tiên. Dùng chung version đích cho mọi hệ điều hành, kiến trúc và lần thử lại trong lượt này. Nếu version chưa đồng bộ hoặc chưa tăng theo yêu cầu, phải sửa trước khi build. Dùng tên thư mục theo mục 8.6.
-2. Trước khi build, dọn toàn bộ cây `build/test/`, gồm mọi artifact, file và thư mục do kiểm thử sinh ra ở tất cả hệ điều hành, kiến trúc và version, kể cả khi chỉ build một đích. Chuyển hồ sơ runtime cũ cần giữ ra ngoài cây này theo mục 4 trước khi dọn. Dọn thêm report, screenshot, cache và output build tạm trong phạm vi yêu cầu, gồm các bundle cũ do Tauri tạo trong `src-tauri/target/release/bundle/`. Giữ source, cấu hình, lockfile, tài nguyên, script build và các bản RELEASE hiện có.
-3. Tạo thư mục làm việc mới cho từng lượt đóng gói và từng đích bên dưới `build/release/.staging/`. Đặt `CARGO_TARGET_DIR` riêng cho lệnh build thành đường dẫn tuyệt đối đến thư mục đó để Tauri sinh gói final trong vùng `build/release/`. Lấy các gói mới từ thư mục `bundle/` dưới output `release/` mà Tauri báo trong lượt build, bao gồm thư mục target triple nếu có. Lượt RELEASE phải dùng đường dẫn này thay cho `src-tauri/target/release/bundle/`, kể cả các thư mục con `macos/` và `dmg/`. [Cấu hình output của Cargo](https://doc.rust-lang.org/cargo/reference/environment-variables.html)
-4. Build mới từ source bằng lệnh native ở mục 2. Tagify dùng cá nhân. Với macOS, dùng cấu hình Tauri mặc định để ký ad-hoc và giữ `hardenedRuntime: false` cho worker nạp Python. Chạy lệnh mà không truyền overlay `src-tauri/tauri.macos.release.conf.json` hay các biến môi trường dành cho chứng chỉ Apple và notarization. Build cá nhân bỏ bước tìm, sử dụng hoặc kiểm tra **Developer ID Application**, cùng với notarization trên macOS và Authenticode trên Windows.
-5. Xác minh version, định dạng, kiến trúc, kích thước và hai sidecar của các gói vừa build. Chạy kiểm thử sidecar đóng gói và kiểm tra cài đặt hoặc khởi chạy với profile riêng nếu có môi trường phù hợp. Sau khi xác minh, đưa bộ gói vào đúng `build/release/<os>/<arch>/<version>/`, giữ tên và cấu trúc Tauri tạo. Chỉ thay artifact RELEASE cùng đích và version sau khi bộ gói mới hợp lệ. Giữ các bản RELEASE của version khác, trừ khi user yêu cầu xóa.
-6. Khi kết thúc lượt build, kể cả khi lỗi, dọn thư mục làm việc của lượt đó dưới `build/release/.staging/` và xác nhận `build/test/` đã được dọn hết. Báo cáo các gói final mới, kết quả kiểm tra và blocker theo từng đích ở mục 7. Nếu thiếu môi trường native cho một đích, hoàn thành các đích còn lại.
+    npm run build -- --bundles app,dmg -- --locked
 
-## 4. Dữ liệu ứng dụng và hồ sơ chạy thử
+- Tuân thủ toolchain và dependency của dự án.
+- Giữ lockfile và sử dụng locked build khi đóng gói.
+- Không tự ý cài đặt hoặc nâng cấp toàn bộ toolchain.
+- Không gọi script chưa tồn tại.
+- Nếu cần tự động hóa, ưu tiên tái sử dụng scripts/.
+- Chỉ tạo build helper mới khi thuộc phạm vi yêu cầu.
 
-- Giữ vị trí profile hiện có của ứng dụng theo Tauri. Mặc định bản đóng gói dùng `%APPDATA%\com.musicmetadataeditor.tauri` trên Windows và `~/Library/Application Support/com.musicmetadataeditor.tauri` trên macOS. Di chuyển gói build hoặc thay version không đổi đường dẫn profile mặc định.
-- Khi kiểm tra khởi chạy bản TEST hoặc RELEASE, đặt `MUSIC_METADATA_DATA_DIR` thành đường dẫn tuyệt đối đến thư mục `data/` dành riêng cho kiểm thử và dùng `MUSIC_METADATA_WEBVIEW_EPHEMERAL=1` khi cần WebView tạm. Đặt hồ sơ thử nghiệm ngoài cây `build/`, ví dụ `~/Library/Application Support/Tagify Build Checks/<arch>/data/` trên macOS hoặc `%LOCALAPPDATA%\Tagify Build Checks\x64\data\` trên Windows.
-- Nếu `build/test/` còn hồ sơ runtime từ quy trình cũ, chuyển các hồ sơ cần bảo toàn sang vị trí dành riêng cho kiểm thử trên cùng máy trước khi dọn. Giữ nội dung hồ sơ và xử lý tên trùng trước khi chuyển để bảo vệ dữ liệu tại đích.
-- Giữ dữ liệu runtime ngoài bộ cài, `.app`, `.dmg` và thư mục artifact theo version. Không đóng gói, commit, tự sao chép hoặc đồng bộ dữ liệu người dùng giữa các môi trường.
-- Tiếp tục sử dụng dữ liệu đã có tại profile được chọn. Nếu không thể truy cập hoặc tạo profile, báo lỗi rõ ràng. Không âm thầm chuyển sang profile khác hoặc làm suy yếu bảo mật lưu trữ.
-- Bảo vệ mọi profile và thư mục `data/` khi clean, build, rebuild hoặc thay artifact.
+### 9.5 TEST BUILD
 
-## 5. Quản lý artifact và Git
+1. Kiểm tra version hiện tại.
+2. Thực hiện validation và test liên quan.
+3. Build trên target được xác định.
+4. Xác minh artifact mới do chính lượt build tạo ra.
+5. Kiểm tra version, architecture, format và sidecars.
+6. Chuyển bộ artifact hợp lệ vào:
 
-- Sau khi xác minh, dọn report, screenshot và file chẩn đoán tạm do lượt làm việc tạo ra. Giữ metadata phát hành và dữ liệu runtime.
-- `build/test/` và `build/release/` dành cho đầu ra đã đóng gói. Kiểm thử nguồn vẫn nằm trong `tests/`.
-- Khi tạo artifact cục bộ, kiểm tra và bổ sung quy tắc ignore cho `/build/test/` và `/build/release/` nếu thiếu. Mặc định không commit gói build hoặc dữ liệu runtime vào Git.
+       build/test/<os>/<arch>/<version>/
 
-## 6. Bảng quyết định workflow
+7. Kiểm tra launch hoặc smoke test khi môi trường cho phép.
+8. Báo cáo kết quả và blocker.
 
-| Yêu cầu của user | Đầu ra bắt buộc | Thư mục |
-| --- | --- | --- |
-| Fix bug, cập nhật code hoặc cấu hình ứng dụng | TEST BUILD | `build/test/<os>/<arch>/<version>/` |
-| Cập nhật UI hoặc phát triển tính năng | TEST BUILD | `build/test/<os>/<arch>/<version>/` |
-| Clean source và build final, hoặc yêu cầu build final/release | Tăng version theo mục 8.4, dọn toàn bộ `build/test/` rồi RELEASE BUILD | `build/release/<os>/<arch>/<version>/` theo version đích |
-| Nâng version | RELEASE BUILD sau khi dọn toàn bộ `build/test/` và output tạm | `build/release/<os>/<arch>/<version>/` theo version mới |
-| Chỉ phân tích, tư vấn hoặc sửa tài liệu không ảnh hưởng ứng dụng | Không bắt buộc build | — |
+Không xóa hoặc thay đổi RELEASE trong workflow TEST.
+Nếu TEST BUILD thất bại, giữ bản TEST hợp lệ trước đó.
 
-Khi một yêu cầu có cả thay đổi code và chỉ định build final, ưu tiên RELEASE BUILD. Chỉ tạo cả hai loại khi user yêu cầu rõ ràng.
+### 9.6 RELEASE BUILD
 
-## 7. Definition of Done
+1. Xác định version đích duy nhất theo mục 8.
+2. Đồng bộ và kiểm tra version trước khi build.
+3. Kiểm tra prerequisite và thực hiện test liên quan.
+4. Tạo staging riêng cho từng lượt build và target tại:
 
-- [ ] Source thay đổi đúng phạm vi và version nhất quán giữa các cấu hình dự án.
-- [ ] Mỗi đích đã build thành công có bộ artifact mới, đúng định dạng, đúng kiến trúc và nằm đúng thư mục workflow.
-- [ ] Đã kiểm tra kích thước, cấu trúc gói và sự có mặt của các sidecar. Kết quả hiện tại chỉ tính artifact tạo từ lần build này.
-- [ ] Đã kiểm tra cài đặt hoặc khởi chạy và việc tạo hoặc sử dụng profile riêng trên những đích có môi trường phù hợp. Ghi rõ các bước chưa thể kiểm tra.
-- [ ] Dữ liệu người dùng được bảo vệ trong quá trình clean, đóng gói và chạy thử.
-- [ ] Với RELEASE, đã đối chiếu version trước và sau khi cập nhật theo mục 8.4, ghi cả hai version trong báo cáo và xác minh mọi gói dùng chung version đích.
-- [ ] Với RELEASE, đã dọn toàn bộ `build/test/` và thư mục làm việc của lượt build. Gói final hợp lệ nằm trong `build/release/<os>/<arch>/<version>/` với version khớp với source và metadata gói.
-- [ ] Đã báo cáo kết quả theo từng đích, bao gồm đường dẫn thực tế và blocker nếu có đích chưa hoàn thành.
+       build/release/.staging/<run>/<os>/<arch>/
 
-Mẫu báo cáo cho từng đích.
+5. Đặt CARGO_TARGET_DIR thành đường dẫn tuyệt đối
+   tới staging tương ứng cho lệnh RELEASE.
+6. Build mới bằng lệnh native đã được xác minh.
+7. Xác định output thực tế từ build log; tính cả target triple
+   nếu toolchain sử dụng thư mục này.
+8. Xác minh toàn bộ artifact, version và sidecars.
+9. Thực hiện packaged test và runtime verification nếu có thể.
+10. Chuyển bộ artifact hợp lệ vào:
 
-```text
-Build type: TEST / RELEASE
-Version: {version}
-Target: {os}/{arch}
-Build status: SUCCESS / FAILED / BLOCKED
-Output: {đường dẫn artifact mới hoặc N/A}
-Runtime data directory: {profile dự kiến hoặc đã xác minh}
-Verification: {kiểm tra và kết quả, gồm trạng thái ký nếu áp dụng}
-Limitations / Blockers: {mô tả nếu có}
-```
+        build/release/<os>/<arch>/<version>/
 
-## 8. VERSION MANAGEMENT RULES — Quản lý và tăng version
+11. Chỉ thay bộ artifact cùng version khi bộ mới hợp lệ.
+    Nếu việc cập nhật thất bại, bảo toàn bộ artifact cũ.
+12. Chỉ clean TEST khi mọi target thuộc phạm vi RELEASE
+    đã build và xác minh artifact thành công.
+13. Dọn staging của lượt build khi không còn cần chẩn đoán.
+14. Báo cáo version trước/sau và trạng thái từng target.
 
-Quy tắc này áp dụng thống nhất cho toàn bộ Tagify và tất cả module, đồng thời được ưu tiên hơn cơ chế tăng version mặc định của Semantic Versioning (SemVer).
+Nếu RELEASE thất bại hoặc hoàn thành một phần:
 
-### 8.1. Định dạng version
+- Giữ version đích để retry.
+- Giữ TEST hiện có.
+- Giữ RELEASE hợp lệ của target đã thành công.
+- Không xóa bản RELEASE cũ.
+- Giữ log cần thiết để phân tích lỗi.
+- Không tăng version khi retry.
 
-Toàn bộ dự án sử dụng định dạng `MAJOR.MINOR.PATCH`.
+### 9.7 Signing Policy
 
-- `MAJOR` là số nguyên không âm, có thể có nhiều chữ số.
-- `MINOR` là số nguyên từ 0 đến 9.
-- `PATCH` là số nguyên từ 0 đến 9.
+Tagify hiện được đóng gói phục vụ mục đích cá nhân.
 
-### 8.2. Cách tăng version tuần tự
+- macOS personal build sử dụng cấu hình signing mặc định
+  đã được dự án xác lập.
+- Giữ quy trình ad-hoc hiện hành và cấu hình tương thích
+  với Python worker.
+- Không tự động áp dụng src-tauri/tauri.macos.release.conf.json
+  cho personal build.
+- Không yêu cầu Developer ID, notarization hoặc Authenticode
+  cho personal build.
+- Không tự ý thay đổi CSP, capability, permission,
+  entitlement hoặc cơ chế bảo mật để xử lý lỗi build.
+- Không bỏ qua lỗi xác minh chữ ký hoặc lỗi worker.
+- Quy trình ký để phân phối bên ngoài chỉ thực hiện khi
+  user yêu cầu và cung cấp điều kiện phù hợp.
 
-- Khi `PATCH < 9`, tăng `PATCH` thêm 1.
-- Khi `PATCH = 9` và `MINOR < 9`, đặt `PATCH` về 0 và tăng `MINOR` thêm 1.
-- Khi `PATCH = 9` và `MINOR = 9`, đặt `PATCH` và `MINOR` về 0 rồi tăng `MAJOR` thêm 1.
+### 9.8 Safe Cleanup
 
-Ví dụ vòng đời của version
+- Clean chỉ áp dụng cho output và file tạm đã xác định.
+- Không xóa source, lockfiles, scripts, resources hoặc tests.
+- Không xóa profile hoặc dữ liệu runtime.
+- Không xóa các thay đổi chưa commit.
+- Không xóa log cần thiết cho build đang thất bại.
 
-```text
-1.1.0
-1.1.1
-1.1.2
-...
-1.1.8
-1.1.9
-1.2.0
-1.2.1
-...
-1.2.9
-1.3.0
-...
-1.9.8
-1.9.9
-2.0.0
-2.0.1
-...
-2.9.9
-3.0.0
-```
+Sau RELEASE thành công:
 
-### 8.3. Ví dụ chuyển version hợp lệ và không hợp lệ
+- Full RELEASE: dọn toàn bộ build/test/.
+- RELEASE chỉ định target: chỉ dọn TEST của target đã yêu cầu,
+  trừ khi user yêu cầu dọn toàn bộ TEST.
+- Dọn staging, report và diagnostic output không còn cần.
+- Giữ metadata phát hành và các RELEASE hợp lệ khác.
 
-| Version hiện tại | Version tiếp theo | Hợp lệ |
-| --- | --- | --- |
-| `1.1.0` | `1.1.1` | Có |
-| `1.1.8` | `1.1.9` | Có |
-| `1.1.9` | `1.2.0` | Có |
-| `1.8.9` | `1.9.0` | Có |
-| `1.9.9` | `2.0.0` | Có |
-| `2.9.9` | `3.0.0` | Có |
-| `1.1.9` | `1.1.10` | Không |
-| `1.9.9` | `1.10.0` | Không |
-| `2.1.9` | `2.1.10` | Không |
 
-### 8.4. Chính sách cập nhật version
+## 10. TESTING & REGRESSION
 
-- Mỗi yêu cầu RELEASE BUILD mới, bao gồm “clean source và build final”, “build final”, “build release” hoặc “nâng version”, mặc định tăng đúng một bước theo mục 8.2. Nếu user yêu cầu cả tăng version và build final trong cùng một lượt, chỉ tăng một lần.
-- Nếu user chỉ định version đích hợp lệ theo mục 8.1, dùng version đó. Chỉ build lại version hiện hành khi user yêu cầu rõ ràng giữ nguyên version hoặc build lại đúng version đó.
-- Mặc định dùng version hiện hành khi fix bug, cập nhật tính năng hoặc tạo TEST BUILD.
-- Không tự ý tăng `MAJOR` hoặc `MINOR` dựa trên mức độ thay đổi của source code.
-- Khi người dùng yêu cầu nâng version, áp dụng RELEASE BUILD theo mục 3. Dọn cả artifact còn lại ở thư mục `test/` cũ. Sau khi clean và đồng bộ version, build mới cho các đích trong phạm vi yêu cầu.
+### Test Strategy
 
-### 8.5. Đồng bộ version
+- Chạy các test phù hợp với phạm vi thay đổi.
+- Ưu tiên test nhanh trước khi đóng gói.
+- Bổ sung regression test đối với lỗi logic có thể tái hiện.
+- Không xóa hoặc vô hiệu hóa test để đạt trạng thái pass.
+- Không sửa expected result chỉ để che giấu regression.
+- Không sử dụng dữ liệu thực của user cho automated test.
+- Không báo PASS cho test chưa được chạy.
 
-Kiểm tra tính nhất quán giữa các cấu hình version đang dùng. Mỗi khi đổi version, rà soát và đồng bộ mọi vị trí dùng version hiện hành của dự án, bao gồm các vị trí sau nếu có.
+### Existing Test Commands
 
-- Manifest, lockfile và cấu hình ứng dụng như `package.json`, `package-lock.json`, `Cargo.toml`, `Cargo.lock` và `tauri.conf.json`.
-- Tài liệu như `README.md` và `CHANGELOG.md`.
-- Metadata của ứng dụng, hộp thoại About và nhãn version trong UI.
-- Cấu hình build, metadata gói phát hành và thư mục artifact theo version.
+Kiểm tra script và prerequisite hiện tại trước khi thực hiện.
 
-Chỉ cập nhật version của Tagify. Không đổi version thư viện hoặc dependency. Đặt artifact vào thư mục TEST hoặc RELEASE theo mục 1 và giữ tên gói do Tauri tạo.
+JavaScript:
 
-### 8.6. Tên thư mục RELEASE theo version
+    npm test
 
-- Lấy `<version>` trong `build/release/<os>/<arch>/<version>/` từ version Tagify đã đồng bộ theo mục 8.5. Đối chiếu giá trị này với metadata của gói vừa build trước khi đưa vào thư mục final. Áp dụng cùng quy tắc cho macOS arm64, macOS x64 và Windows x64.
-- Khi nâng Tagify từ `1.0.1` lên `1.0.2`, lưu bộ gói macOS arm64 mới vào `build/release/macos/arm64/1.0.2/`. Khi nâng từ `1.0.9` lên `1.1.0`, lưu bộ gói mới vào `build/release/macos/arm64/1.1.0/`. Giữ nguyên tên và nội dung của các thư mục bản đã phát hành. Nếu build lại cùng version, áp dụng điều kiện thay artifact ở mục 3.
+Python:
+
+    npm run test:python
+
+Packaged Backend:
+
+    npm run test:packaged
+
+Native Layout:
+
+    npm run tauri -- build --debug --no-bundle --features layout-smoke --config src-tauri/tauri.smoke.conf.json
+
+    npm run test:layout
+
+- Khi xác minh package mới, đặt MUSIC_METADATA_BUNDLE_DIR
+  thành đường dẫn tuyệt đối tới thư mục chứa cả hai sidecar
+  của lượt build đó. Trên macOS dùng Tagify.app/Contents/MacOS.
+  Trên Windows dùng thư mục release chứa hai file .exe.
+  Khi biến này trống, test dùng sidecar có hậu tố target triple
+  trong src-tauri/binaries/.
+- Đảm bảo prerequisite của packaged test như ffmpeg
+  và ffprobe có sẵn trước khi chạy.
+- Sử dụng profile kiểm thử riêng.
+
+### Regression Coverage
+
+Chọn các nhóm kiểm thử liên quan:
+
+- Import và scan file.
+- Metadata read, draft edit và Preview & Save.
+- Album cover và artwork cache.
+- Pagination, sorting, filtering và selection.
+- Auto Match, candidate ranking và cancellation.
+- Lyrics và metadata format compatibility.
+- Batch processing, progress, Jobs, Logs và Issues.
+- Persistence và application profile.
+- Unicode, tiếng Việt và special characters.
+- Light/Dark Mode và window resize.
+- Audio integrity và source-file protection.
+
+### Cross-platform Verification
+
+- Kiểm tra các thay đổi có phụ thuộc OS hoặc architecture.
+- Không kết luận Windows hoạt động chỉ vì macOS đã pass,
+  hoặc ngược lại.
+- Nếu thiếu môi trường, ghi NOT RUN hoặc BLOCKED.
+
+
+## 11. DEFINITION OF DONE
+
+Một nhiệm vụ implementation chỉ được xem là hoàn thành
+khi các điều kiện áp dụng đã được đáp ứng.
+
+### Development
+
+- [ ] Source thay đổi đúng phạm vi yêu cầu.
+- [ ] Nguyên nhân gốc của bug đã được xử lý.
+- [ ] Chức năng đáp ứng đúng yêu cầu.
+- [ ] Không thay đổi chức năng ngoài phạm vi.
+- [ ] Không phát sinh lỗi compile hoặc lint mới.
+- [ ] Test và regression liên quan đã được thực hiện.
+- [ ] Git diff đã được kiểm tra.
+- [ ] Dữ liệu nguồn và runtime được bảo vệ.
+
+### Build
+
+- [ ] Version được đồng bộ và đúng workflow.
+- [ ] Artifact được tạo từ source mới nhất của lượt build.
+- [ ] Artifact đúng version, format và architecture.
+- [ ] music-backend và metadata-worker có mặt và phù hợp.
+- [ ] Artifact nằm đúng thư mục.
+- [ ] Runtime verification được thực hiện nếu có môi trường.
+- [ ] Các test và target chưa thực hiện được báo rõ.
+
+### Release Only
+
+- [ ] Version chỉ tăng đúng một lần cho RELEASE mới.
+- [ ] Retry không làm tăng version.
+- [ ] Các artifact mới đã được xác minh trước khi thay thế.
+- [ ] TEST chỉ được clean khi RELEASE đạt điều kiện.
+- [ ] RELEASE cũ và runtime data được bảo toàn.
+- [ ] Staging và output tạm được xử lý an toàn.
+
+Không đánh dấu hoàn thành cho bất kỳ bước nào chưa thực hiện.
+Phân biệt implementation hoàn thành với build hoàn thành.
+
+
+## 12. RESPONSE & REPORTING
+
+Báo cáo ngắn gọn, rõ ràng và tập trung vào kết quả.
+
+Sử dụng tiếng Việt mặc định, trừ khi user yêu cầu ngôn ngữ khác.
+Giữ nguyên technical terms, tên file, command và error message.
+
+### Standard Implementation Report
+
+1. Summary
+   - Nội dung đã hoàn thành.
+
+2. Changes
+   - Các file hoặc module quan trọng đã chỉnh sửa.
+
+3. Validation
+   - Test đã chạy và kết quả thực tế.
+
+4. Build
+   - Build type, version, target, status, artifact path.
+
+5. Limitations / Blockers
+   - Lỗi, môi trường thiếu hoặc các bước chưa xác minh.
+
+### Build Report Format
+
+    Build type: TEST / RELEASE
+    Version: <version>
+    Target: <os>/<arch>
+    Build status: SUCCESS / FAILED / BLOCKED / NOT RUN
+    Verification: PASS / FAIL / PARTIAL / NOT RUN
+    Output: <actual artifact path or N/A>
+    Runtime verification: <result or NOT RUN>
+    Blockers: <details or None>
+
+Với RELEASE, ghi thêm version trước và sau khi cập nhật.
+Báo cáo riêng từng target nếu build đa nền tảng.
+
+### Reporting Rules
+
+- Không báo thành công nếu chưa xác minh.
+- Không dùng artifact cũ làm kết quả của lượt build mới.
+- Không che giấu lỗi hoặc giới hạn kiểm thử.
+- Không đưa log dài nếu user không yêu cầu.
+- Không lặp lại toàn bộ source hoặc nội dung AGENTS.md.
+- Không tự ý commit hoặc push sau khi hoàn thành.

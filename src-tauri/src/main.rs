@@ -60,7 +60,10 @@ fn begin_shutdown(app: &tauri::AppHandle) {
     });
 }
 
-fn data_dir(app: &tauri::AppHandle) -> Result<PathBuf, Box<dyn std::error::Error>> {
+fn data_dir(app: &tauri::AppHandle, ephemeral: bool) -> Result<PathBuf, Box<dyn std::error::Error>> {
+    if !ephemeral {
+        return Ok(app.path().app_data_dir()?);
+    }
     if let Some(overridden) = std::env::var_os("MUSIC_METADATA_DATA_DIR") {
         let path = PathBuf::from(overridden);
         if !path.is_absolute() {
@@ -68,12 +71,7 @@ fn data_dir(app: &tauri::AppHandle) -> Result<PathBuf, Box<dyn std::error::Error
         }
         return Ok(path);
     }
-    let base = app.path().app_data_dir()?;
-    Ok(if cfg!(debug_assertions) {
-        base.join("development")
-    } else {
-        base
-    })
+    Err("An ephemeral WebView requires a separate MUSIC_METADATA_DATA_DIR".into())
 }
 
 fn main() {
@@ -89,15 +87,15 @@ fn main() {
             layout_smoke::layout_smoke_result
         ])
         .setup(|app| {
-            let data_dir = data_dir(app.handle())?;
+            let ephemeral = std::env::var_os("MUSIC_METADATA_WEBVIEW_EPHEMERAL")
+                .is_some_and(|flag| flag == "1");
+            let data_dir = data_dir(app.handle(), ephemeral)?;
             let dark = fs::read(data_dir.join("settings.json"))
                 .ok()
                 .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
                 .is_some_and(|settings| settings["theme"] == "dark");
             let backend = Backend::launch(app.handle(), &data_dir)?;
             let webview_data = data_dir.join("webview");
-            let ephemeral = std::env::var_os("MUSIC_METADATA_WEBVIEW_EPHEMERAL")
-                .is_some_and(|flag| flag == "1");
             app.manage(AppState {
                 backend,
                 data_dir,

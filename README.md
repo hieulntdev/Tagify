@@ -2,7 +2,7 @@
 
 A local-first Tauri v2 desktop utility for reviewing and editing audio metadata. It uses the system WebView, an HTML/CSS/JavaScript frontend, and a Python/Mutagen worker. MusicBrainz, iTunes, Deezer, optional Discogs, and AcoustID fingerprint results are suggestion sources only. Changes reach audio files only through the explicit Preview & Save flow.
 
-Tagify 1.0.2 targets macOS 13.5 or later on Apple Silicon and Intel, and Windows x64 with WebView2.
+Tagify 1.0.3 targets macOS 13.5 or later on Apple Silicon and Intel, and Windows x64 with WebView2.
 
 - `src/renderer` contains the UI and browser state.
 - `src/tauri/bridge.js` connects `window.musicApp` to Tauri commands and events.
@@ -69,7 +69,7 @@ npm ci
 npm start
 ```
 
-If your macOS Node distribution links Homebrew libraries, set `MUSIC_METADATA_SEA_NODE` to the official Node executable of the same version and architecture. This produces the standalone backend. No development web server is required. Development writes to a `development` subfolder of the Tauri profile. For isolated testing, set `MUSIC_METADATA_DATA_DIR` to an absolute test folder and `MUSIC_METADATA_WEBVIEW_EPHEMERAL=1` for an ephemeral browser profile.
+If your macOS Node distribution links Homebrew libraries, set `MUSIC_METADATA_SEA_NODE` to the official Node executable of the same version and architecture. This produces the standalone backend. No development web server is required. Development and packaged builds share the Tagify profile. Use a separate test profile for isolated testing.
 
 ## Build and distribution
 
@@ -108,11 +108,11 @@ For installation, open the DMG on macOS and drag the app to Applications. On Win
 
 ## Profiles
 
-Tagify uses the existing Tauri profile at `~/Library/Application Support/com.musicmetadataeditor.tauri` on macOS and `%APPDATA%\com.musicmetadataeditor.tauri` on Windows. The app stores settings JSON, SQLite cache and audit data, and optional provider credentials locally. Output Folder and pending drafts remain session state.
+Tagify uses `~/Library/Application Support/com.tagify.tauri` on macOS and `%APPDATA%\com.tagify.tauri` on Windows. Data in the previous `com.musicmetadataeditor.tauri` profile stays there. The app stores settings JSON, SQLite cache and audit data, and optional provider credentials locally. Output Folder and pending drafts remain session state.
 
 An existing profile can provide initial column widths through its `import-column-widths.json` file. Tagify uses those widths when the WebView has no saved widths.
 
-Local launch tests can reuse `build/test/<os>/<arch>/data/`. Pass its absolute path in `MUSIC_METADATA_DATA_DIR` and set `MUSIC_METADATA_WEBVIEW_EPHEMERAL=1` for an ephemeral WebView. Keep profiles and other runtime data outside versioned package folders.
+For local launch tests, use a dedicated profile outside `build/`. Set `MUSIC_METADATA_WEBVIEW_EPHEMERAL=1` and pass the absolute test profile path in `MUSIC_METADATA_DATA_DIR`. Tauri honors this override only in ephemeral mode.
 
 ## Tests
 
