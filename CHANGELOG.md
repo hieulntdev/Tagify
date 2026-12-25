@@ -1,5 +1,19 @@
 # Changelog
 
+## [1.0.4]
+
+### Changed
+
+- Use dark mode by default and apply the saved theme before showing the workspace.
+- Sort tracks within the current page using the values shown in the grid. Draft edits keep tracks on their original pages.
+- Select all tracks on the current page with the header checkbox, or clear the page selection when any track is checked.
+- Open Jobs automatically when a batch starts and preserve the track list scroll position in the match dialog.
+
+### Fixed
+
+- Preserve match and review status when a metadata read finishes after a match or review.
+- Clear the track's match error after manual review while retaining the provider errors in the match results.
+
 ## [1.0.3]
 
 ### Changed

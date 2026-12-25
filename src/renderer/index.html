@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="en" data-theme="light">
+<html lang="en" data-theme="dark" class="initializing">
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
@@ -18,7 +18,7 @@
       <div class="header-tools">
         <label class="search-shell"><span data-icon="search" aria-hidden="true"></span><input id="globalSearch" type="search" placeholder="Search tracks…" aria-label="Search tracks"></label>
         <button class="icon-button" id="commandsButton" aria-label="Commands" aria-haspopup="dialog" aria-keyshortcuts="Control+K Meta+K" title="Commands (Ctrl or ⌘ K)"><span data-icon="batch" aria-hidden="true"></span></button>
-        <button class="icon-button" id="themeButton" aria-label="Switch to dark mode" title="Switch to dark mode"><span class="theme-icon moon-icon" data-icon="moon" aria-hidden="true"></span><span class="theme-icon sun-icon" data-icon="sun" aria-hidden="true"></span></button>
+        <button class="icon-button" id="themeButton" aria-label="Switch to light mode" title="Switch to light mode"><span class="theme-icon moon-icon" data-icon="moon" aria-hidden="true"></span><span class="theme-icon sun-icon" data-icon="sun" aria-hidden="true"></span></button>
         <button class="icon-button" id="settingsButton" aria-label="Open settings" title="Settings"><span data-icon="settings" aria-hidden="true"></span></button>
       </div>
     </header>
@@ -206,7 +206,7 @@
       <div class="footer-group">
         <span id="workspaceStatus" role="status"><span>Starting metadata worker…</span></span>
         <span class="footer-detail" id="currentOperation" hidden></span>
-        <span class="footer-detail" id="appVersion">v1.0.3</span>
+        <span class="footer-detail" id="appVersion">v1.0.4</span>
       </div>
       <div class="footer-group">
         <span class="output-folder-error" id="outputFolderError" hidden>Choose an output folder before saving.</span>

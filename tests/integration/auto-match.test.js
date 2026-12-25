@@ -111,6 +111,15 @@ test('auto batch stages independent drafts over IPC, handles conflicts and cance
   assert.equal(manualResult.matched, 2);
   assert.equal(manualResult.results[ids[1]].candidates[0].title, 'Song');
   assert.equal(manualResult.itemStatuses[ids[1]], 'matched');
+  const { gridStatus } = await import('../../src/renderer/state/sort-records.mjs');
+  const id = ids[1];
+  assert.equal(editor.getRecord(id).status.matchError.code, 'MATCH_PROVIDER_PARTIAL_FAILURE');
+  editor.setDraftField(id, 'title', 'Reviewed title');
+  const reviewed = await invoke('metadata:mark-reviewed', { fileId: id });
+  assert.equal(reviewed.status.matchError, null);
+  assert.equal(gridStatus(editor.getRecord(id), editor.isDirty(id)).label, 'Modified');
+  assert.equal(editor.metadataFor(id).title, 'Reviewed title');
+  assert.ok(manualResult.results[id].providerErrors.length);
   assert.ok(originals.every((file) => fs.readFileSync(file, 'utf8') === 'source fixture'));
   assert.deepEqual(fs.readFileSync(actions, 'utf8').trim().split('\n'), ['ping', 'scan']);
   child.stdin.end();

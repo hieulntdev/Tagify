@@ -5,29 +5,13 @@ const naturalCollator = new Intl.Collator(undefined, {
   sensitivity: 'base'
 });
 
-const STATUS_ORDER = new Map([
-  ['ready', 0],
-  ['clean', 0],
-  ['dirty', 1],
-  ['matched', 2],
-  ['reviewed', 3],
-  ['applied', 3],
-  ['saved', 4],
-  ['done', 5],
-  ['skipped', 6],
-  ['no-match', 6],
-  ['conflict', 7],
-  ['error', 8],
-  ['failed', 8]
-]);
-
 function isEmpty(value) {
-  return value === null || value === undefined || value === ''
-    || (Array.isArray(value) && value.length === 0);
+  return value == null || (typeof value === 'string' && !value.trim())
+    || (Array.isArray(value) && value.every(isEmpty));
 }
 
 function textValue(value) {
-  return Array.isArray(value) ? value.join(' ') : String(value);
+  return Array.isArray(value) ? value.join('; ') : String(value);
 }
 
 export function filenameFor(record) {
@@ -47,34 +31,38 @@ function dateValue(value) {
   return Number.isFinite(timestamp) ? timestamp : null;
 }
 
-function statusValue(record, dirty) {
-  const normalized = recordStatus(record, dirty);
-  const status = record?.status && typeof record.status === 'object' ? record.status : {};
-  if (normalized.error) return STATUS_ORDER.get('error');
-  if (normalized.conflict) return STATUS_ORDER.get('conflict');
-  if (status.skipped) return STATUS_ORDER.get('skipped');
-  if (status.saved) return STATUS_ORDER.get('saved');
-  if (normalized.dirty) return STATUS_ORDER.get('dirty');
-  if (normalized.reviewStatus) return STATUS_ORDER.get(normalized.reviewStatus) ?? 0;
-  if (normalized.matchStatus) return STATUS_ORDER.get(normalized.matchStatus) ?? 0;
-  if (normalized.processingStatus) return STATUS_ORDER.get(normalized.processingStatus) ?? 0;
-  return STATUS_ORDER.get('ready');
+export function gridStatus(record, dirty) {
+  const status = recordStatus(record, dirty);
+  if (status.done) return { tone: 'done', glyph: 'check', label: 'Completed' };
+  if (status.error) return { tone: 'error', glyph: 'issue', label: 'Error' };
+  if (status.conflict) return { tone: 'conflict', glyph: 'conflict', label: 'Conflict' };
+  if (status.dirty) return { tone: 'dirty', glyph: 'edit', label: 'Modified' };
+  return { tone: 'ready', glyph: 'pending', label: 'Ready' };
+}
+
+export function gridTitle(metadata) {
+  return String(metadata.title ?? '').trim() || '(Untitled)';
+}
+
+export function gridTrackNumber(metadata) {
+  if (!metadata.trackNumber || isEmpty(metadata.trackNumber)) return '';
+  return metadata.trackTotal ? `${metadata.trackNumber}/${metadata.trackTotal}` : String(metadata.trackNumber);
 }
 
 function valueFor(record, metadata, column, dirty) {
   switch (column) {
     case 'filename': return filenameFor(record);
-    case 'title': return metadata.title;
+    case 'title': return gridTitle(metadata);
     case 'artist': return metadata.artist;
     case 'album': return metadata.album;
     case 'date': return metadata.date;
     case 'genre': return metadata.genre;
-    case 'trackNumber': return metadata.trackNumber;
-    case 'durationSeconds': return record.durationSeconds;
+    case 'trackNumber': return gridTrackNumber(metadata);
+    case 'durationSeconds': return record.durationSeconds ? Math.round(record.durationSeconds) : null;
     case 'completed': return recordStatus(record, dirty).done ? 1 : 0;
     case 'fileSize': return record.fileSize;
     case 'modifiedTime': return record.modifiedTimeNs ?? record.modifiedTime;
-    case 'status': return statusValue(record, dirty);
+    case 'status': return gridStatus(record, dirty).label;
     case 'path': return record.absolutePath;
     default: return metadata[column] ?? record[column];
   }
@@ -104,7 +92,7 @@ function compareDefault(left, right) {
 }
 
 function comparePresentValues(left, right, column) {
-  if (['trackNumber', 'durationSeconds', 'fileSize', 'modifiedTime', 'status'].includes(column)) {
+  if (['durationSeconds', 'fileSize', 'modifiedTime'].includes(column)) {
     const leftNumber = numberValue(left);
     const rightNumber = numberValue(right);
     if (leftNumber !== null && rightNumber !== null) return leftNumber - rightNumber;
@@ -121,16 +109,21 @@ export function sortRecords(records, sort, getMetadata, getDirty = () => false) 
   if (!sort?.column || !['asc', 'desc'].includes(sort.direction)) return records.slice();
   const direction = sort.direction === 'desc' ? -1 : 1;
   return records
-    .map((record, index) => ({ record, index, metadata: getMetadata(record) || {} }))
+    .map((record, index) => {
+      const metadata = getMetadata(record) || {};
+      if (sort.column === 'default') return { record, index, metadata };
+      const dirty = sort.column === 'status' && getDirty(record);
+      return { record, index, value: valueFor(record, metadata, sort.column, dirty) };
+    })
     .sort((left, right) => {
       if (sort.column === 'default') return compareDefault(left, right);
-      const leftValue = valueFor(left.record, left.metadata, sort.column, getDirty(left.record));
-      const rightValue = valueFor(right.record, right.metadata, sort.column, getDirty(right.record));
+      const leftValue = left.value;
+      const rightValue = right.value;
       const leftEmpty = isEmpty(leftValue);
       const rightEmpty = isEmpty(rightValue);
       if (leftEmpty || rightEmpty) {
         if (leftEmpty && rightEmpty) return left.index - right.index;
-        return leftEmpty ? 1 : -1;
+        return (leftEmpty ? -1 : 1) * direction;
       }
       const comparison = comparePresentValues(leftValue, rightValue, sort.column);
       return comparison === 0 ? left.index - right.index : comparison * direction;

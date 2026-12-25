@@ -1,6 +1,6 @@
-import { isDirty, metadataFor, state } from '../state/app-state.js';
+import { DEFAULT_PAGE_SIZE, isDirty, metadataFor, state } from '../state/app-state.js';
 import { recordStatus } from '../state/record-status.mjs';
-import { filenameFor } from '../state/sort-records.mjs';
+import { filenameFor, gridStatus, gridTitle, gridTrackNumber } from '../state/sort-records.mjs';
 import { icon } from './icons.js';
 import { GridArtwork } from './grid-artwork.mjs';
 
@@ -30,12 +30,7 @@ function duration(seconds) {
 }
 
 export function trackStatusBadge(record) {
-  const status = recordStatus(record, isDirty(record.fileId, record));
-  let tone = 'ready', glyph = 'pending', label = 'Ready';
-  if (status.done) [tone, glyph, label] = ['done', 'check', 'Completed'];
-  else if (status.error) [tone, glyph, label] = ['error', 'issue', 'Error'];
-  else if (status.conflict) [tone, glyph, label] = ['conflict', 'conflict', 'Conflict'];
-  else if (status.dirty) [tone, glyph, label] = ['dirty', 'edit', 'Modified'];
+  const { tone, glyph, label } = gridStatus(record, isDirty(record.fileId, record));
   const badge = document.createElement('span');
   badge.className = `track-status ${tone}`;
   badge.append(icon(glyph), label);
@@ -279,8 +274,10 @@ export class MusicTable {
     const rowHeight = this.rowHeight();
     const headerHeight = this.header.offsetHeight;
     const scrollTop = Math.max(0, this.viewport.scrollTop - headerHeight);
-    const start = Math.min(Math.max(0, this.records.length - 1), Math.max(0, Math.floor(scrollTop / rowHeight) - this.overscan));
-    const count = Math.ceil(this.viewport.clientHeight / rowHeight) + this.overscan * 2;
+    // Keep every checkbox mounted on a default-sized page, regardless of viewport height.
+    const virtualized = this.records.length > DEFAULT_PAGE_SIZE;
+    const start = virtualized ? Math.min(this.records.length - 1, Math.max(0, Math.floor(scrollTop / rowHeight) - this.overscan)) : 0;
+    const count = virtualized ? Math.ceil(this.viewport.clientHeight / rowHeight) + this.overscan * 2 : this.records.length;
     const end = Math.min(this.records.length, start + count);
     this.updateArtwork(rowHeight, force);
     if (!force && this.renderedStart === start && this.renderedEnd === end) return;
@@ -319,9 +316,9 @@ export class MusicTable {
     selectCell.append(checkbox); row.append(selectCell);
     const idCell = document.createElement('div'); idCell.className = 'cell id-cell'; idCell.role = 'cell'; idCell.textContent = String(this.recordOffset + index + 1); row.append(idCell);
     const values = {
-      filename: filenameFor(record) || '—', title: metadata.title || '(Untitled)', artist: (metadata.artist || []).join('; ') || '—',
-      album: metadata.album || '—', year: metadata.date || '—', genre: (metadata.genre || []).join('; ') || '—',
-      track: metadata.trackNumber ? `${metadata.trackNumber}${metadata.trackTotal ? `/${metadata.trackTotal}` : ''}` : '—',
+      filename: filenameFor(record) || '—', title: gridTitle(metadata), artist: (metadata.artist || []).join('; ').trim() || '—',
+      album: String(metadata.album ?? '').trim() || '—', year: String(metadata.date ?? '').trim() || '—', genre: (metadata.genre || []).join('; ').trim() || '—',
+      track: gridTrackNumber(metadata) || '—',
       duration: duration(record.durationSeconds)
     };
     for (const definition of COLUMN_DEFINITIONS) {
@@ -382,6 +379,17 @@ export class MusicTable {
   toggle(fileId, selected) {
     if (selected) state.selectedIds.add(fileId); else state.selectedIds.delete(fileId);
     this.selectionAnchorId = fileId;
+    this.onSelection();
+  }
+
+  togglePageSelection() {
+    // Native checkboxes report checked=true when clicked from a mixed state.
+    const clear = this.records.some(({ fileId }) => state.selectedIds.has(fileId));
+    for (const { fileId } of this.records) {
+      if (clear) state.selectedIds.delete(fileId);
+      else state.selectedIds.add(fileId);
+    }
+    this.resetSelectionAnchor();
     this.onSelection();
   }
 

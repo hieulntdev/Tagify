@@ -21,7 +21,7 @@ export const state = {
   currentPage: 1,
   pageSize: DEFAULT_PAGE_SIZE,
   settings: {
-    theme: 'light', recursiveImport: true, fpcalcPath: '', enableLyricsLookup: true,
+    theme: 'dark', recursiveImport: true, fpcalcPath: '', enableLyricsLookup: true,
     preferSyncedLyrics: true, preserveExistingLyrics: true, exportLrcSidecar: false, requireLyricsReview: true
   },
   outputFolder: '',
@@ -153,7 +153,8 @@ export function filteredRecords() {
       .map((value) => String(value ?? '').toLocaleLowerCase());
     return queries.every((query) => values.some((value) => value.includes(query)));
   });
-  return sortRecords(records, state.sort, (record) => metadataFor(record.fileId, record), (record) => isDirty(record.fileId, record));
+  // Draft titles must not move checked tracks between pages during Auto Apply.
+  return sortRecords(records, DEFAULT_SORT, (record) => record.metadata);
 }
 
 export function paginationFor(records = filteredRecords()) {
@@ -170,7 +171,12 @@ export function paginationFor(records = filteredRecords()) {
 
 export function pagedRecords(records = filteredRecords()) {
   const page = paginationFor(records);
-  return { records: records.slice(page.startIndex, page.endIndex), page };
+  const rows = records.slice(page.startIndex, page.endIndex);
+  if (state.sort.column === 'default') return { records: rows, page };
+  return {
+    records: sortRecords(rows, state.sort, (record) => metadataFor(record.fileId, record), (record) => isDirty(record.fileId, record)),
+    page
+  };
 }
 
 export function replaceRecord(record, clearDraft = true, reveal = true) {

@@ -33,13 +33,28 @@ test('numeric, date, duration, file-size, and status columns use typed compariso
   assert.deepEqual(await ids(records, { column: 'date', direction: 'asc' }), ['small', 'large', 'error']);
   assert.deepEqual(await ids(records, { column: 'durationSeconds', direction: 'desc' }), ['large', 'error', 'small']);
   assert.deepEqual(await ids(records, { column: 'fileSize', direction: 'asc' }), ['small', 'error', 'large']);
-  assert.deepEqual(await ids(records, { column: 'status', direction: 'asc' }), ['small', 'large', 'error']);
+  assert.deepEqual(await ids(records, { column: 'status', direction: 'asc' }), ['large', 'error', 'small']);
 });
 
-test('empty values stay last and equal values retain their input order', async () => {
-  const records = [record('first', { album: 'Same' }), record('empty', { album: '' }), record('second', { album: 'same' })];
-  assert.deepEqual(await ids(records, { column: 'album', direction: 'asc' }), ['first', 'second', 'empty']);
-  assert.deepEqual(await ids(records, { column: 'album', direction: 'desc' }), ['first', 'second', 'empty']);
+test('sorting uses the displayed title, track total, rounded duration and status label', async () => {
+  const records = [
+    record('first', { title: 'Song', trackNumber: '2', trackTotal: '12' }, { durationSeconds: 60.4, status: { saved: true } }),
+    record('second', { title: '', trackNumber: '2', trackTotal: '9' }, { durationSeconds: 60.1 }),
+    record('third', { title: 'A', trackNumber: '10' }, { durationSeconds: 61, status: { conflict: true } })
+  ];
+  assert.deepEqual(await ids(records, { column: 'title', direction: 'asc' }), ['second', 'third', 'first']);
+  assert.deepEqual(await ids(records, { column: 'trackNumber', direction: 'asc' }), ['second', 'first', 'third']);
+  assert.deepEqual(await ids(records, { column: 'durationSeconds', direction: 'asc' }), ['first', 'second', 'third']);
+  assert.deepEqual(await ids(records, { column: 'status', direction: 'asc' }), ['third', 'first', 'second']);
+});
+
+test('blank cells sort first ascending and last descending with stable ties', async () => {
+  for (const column of ['album', 'artist', 'genre', 'date', 'trackNumber', 'durationSeconds']) {
+    const rows = [null, '2', undefined, '10', '', [], '  ', '2'].map((value, id) =>
+      column === 'durationSeconds' ? record(id, {}, { durationSeconds: Number(value) || null }) : record(id, { [column]: value }));
+    assert.deepEqual(await ids(rows, { column, direction: 'asc' }), [0, 2, 4, 5, 6, 1, 7, 3], column);
+    assert.deepEqual(await ids(rows, { column, direction: 'desc' }), [3, 1, 7, 0, 2, 4, 5, 6], column);
+  }
 });
 
 test('default sorting puts untitled tracks first by duration, then sorts titled tracks by title and filename', async () => {

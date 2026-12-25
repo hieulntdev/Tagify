@@ -34,7 +34,7 @@ const outputFolderSession = new OutputFolderSession();
 const jobs = new JobManager();
 const musicBrainz = new MusicBrainzService();
 const metadataMatcher = new MetadataMatchService({ musicBrainz, getSettings: readSettings });
-const lrclib = new LrclibService({ userAgent: `Tagify/${process.env.MUSIC_METADATA_APP_VERSION || '1.0.3'}` });
+const lrclib = new LrclibService({ userAgent: `Tagify/${process.env.MUSIC_METADATA_APP_VERSION || '1.0.4'}` });
 const shutdownController = new AbortController();
 let worker;
 let workerStatus = { ready: false, message: 'Starting metadata worker…' };
@@ -44,7 +44,7 @@ let shutdownPromise = null;
 function settingsPath() { return path.join(dataDir, 'settings.json'); }
 function defaults() {
   return {
-    theme: 'light', recursiveImport: true, panelRatio: 0.65, acoustIdApiKey: '', discogsToken: '', fpcalcPath: '',
+    theme: 'dark', recursiveImport: true, panelRatio: 0.65, acoustIdApiKey: '', discogsToken: '', fpcalcPath: '',
     enableLyricsLookup: true, preferSyncedLyrics: true, preserveExistingLyrics: true,
     exportLrcSidecar: false, requireLyricsReview: true
   };
@@ -448,7 +448,8 @@ function registerHandlers() {
     const record = recordFor(id);
     try {
       const fresh = await worker.request('read_metadata', { path: record.absolutePath });
-      const previousStatus = recordStatusObject(record);
+      // A match or review can finish while the worker is reading the file.
+      const previousStatus = recordStatusObject(recordFor(id));
       const hasOtherError = Boolean(previousStatus.saveError || previousStatus.matchError || previousStatus.error || previousStatus.failed);
       const merged = {
         ...fresh,
@@ -488,7 +489,8 @@ function registerHandlers() {
     const request = object(payload, 'review request');
     const fileId = string(request.fileId, 'fileId', { max: 128, allowEmpty: false });
     const source = recordFor(fileId);
-    return publishRecord({ ...source, status: reviewedStatus(source) }, false);
+    const status = reviewedStatus(source);
+    return publishRecord({ ...source, status: { ...status, matchError: null } }, false);
   });
   handle('metadata:save', async (payload) => {
     const preview = getPreview(object(payload).previewId, 'metadata');

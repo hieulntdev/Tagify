@@ -24,6 +24,12 @@ test('pagination defaults to 50 and clamps pages without discarding records or s
   assert.equal(page.page.totalPages, 10);
   assert.deepEqual([...state.selectedIds], ['track-0', 'track-499']);
 
+  const secondPage = page.records.map((record) => record.fileId);
+  state.sort = { column: 'title', direction: 'desc' };
+  page = pagedRecords();
+  assert.equal(page.page.currentPage, 2);
+  assert.deepEqual(page.records.map((record) => record.fileId), secondPage.reverse());
+
   state.pageSize = 200; state.currentPage = 99;
   page = pagedRecords();
   assert.equal(page.page.currentPage, 3);

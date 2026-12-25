@@ -97,6 +97,7 @@ test('packaged sidecars preserve the metadata workflow and source audio', { time
   context.after(() => backend.child.kill());
   const status = await success(backend, 'app:status');
   assert.equal(status.worker.ready, true, status.worker.message);
+  assert.equal(status.settings.theme, 'dark');
   assert.equal(status.outputFolder, '');
   assert.equal((await backend.request('not:an-api')).error.code, 'UNAUTHORIZED');
   assert.equal((await backend.request('library:scan', { paths: [input] })).error.code, 'INVALID_PATH');

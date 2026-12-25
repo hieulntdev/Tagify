@@ -198,6 +198,7 @@ async function runLayoutSmokeTest({ evaluate, resize, capture }) {
     const globalSearch = document.getElementById('globalSearch');
     globalSearch.dispatchEvent(new Event('input', { bubbles: true }));
     const selectAll = document.getElementById('selectAll');
+    if (selectAll.indeterminate) selectAll.click();
     if (!selectAll.checked) selectAll.click();
     batchButton.click();
     const batchBox = batchDialog.getBoundingClientRect();
@@ -253,6 +254,10 @@ async function runLayoutSmokeTest({ evaluate, resize, capture }) {
     document.querySelector('[data-settings-tab="providers"]').click();
     keyboardFocus.settingsPages = !document.querySelector('[data-settings-page="providers"]').hidden
       && document.querySelector('[data-settings-page="library"]').hidden;
+    const keyBox = document.getElementById('acoustIdKey').getBoundingClientRect();
+    const tokenBox = document.getElementById('discogsToken').getBoundingClientRect();
+    keyboardFocus.credentialsAligned = Math.abs(keyBox.top - tokenBox.top) <= 1 && keyBox.right < tokenBox.left;
+    keyboardFocus.credentialsSingleLine = tokenBox.top - tokenBox.height <= document.getElementById('discogsToken').parentElement.getBoundingClientRect().top;
     settingsDialog.close();
     const longAlbum = 'A deliberately long album title used to verify that candidate metadata stays inside its own column and is truncated with an ellipsis';
     const primaryCandidate = {
@@ -266,9 +271,14 @@ async function runLayoutSmokeTest({ evaluate, resize, capture }) {
       musicBrainzRecordingId: null, releaseId: null, artworkUrl: null
     };
     state.selectedIds.clear(); state.selectedIds.add('layout-smoke-track');
+    for (let index = 1; index < 50; index += 1) {
+      const fileId = 'match-review-' + index;
+      state.records.push({ ...state.records[0], fileId, metadata: { title: 'Review ' + index } });
+      state.selectedIds.add(fileId);
+    }
     state.matchReview = {
-      jobId: 'layout-smoke-job', fileIds: ['layout-smoke-track'], activeFileId: 'layout-smoke-track',
-      job: { id: 'layout-smoke-job', state: 'completed', processed: 1, total: 1 },
+      jobId: 'layout-smoke-job', fileIds: [...state.selectedIds], activeFileId: 'layout-smoke-track',
+      job: { id: 'layout-smoke-job', state: 'completed', processed: 50, total: 50 },
       providers: [{ providerId: 'musicbrainz', displayName: 'MusicBrainz', available: true, mode: 'text' }],
       results: new Map([['layout-smoke-track', { fileId: 'layout-smoke-track', candidates: [primaryCandidate], providerErrors: [] }]]),
       selections: new Map([['layout-smoke-track', { candidate: primaryCandidate, fields: new Set(['title', 'artist', 'album']) }]]),
@@ -299,7 +309,12 @@ async function runLayoutSmokeTest({ evaluate, resize, capture }) {
     matchButton.click();
     manualMatch.click();
     await new Promise((resolve) => setTimeout(resolve, 0));
+    activity.reviewKeepsPanelClosed = activityPanel.hidden;
     const singleCandidateRendered = matchDialog.querySelectorAll('.candidate').length === 1;
+    const trackPanel = matchDialog.querySelector('.match-track-panel');
+    trackPanel.scrollTop = trackPanel.scrollHeight;
+    const lastTrack = trackPanel.querySelector('.match-track:last-child');
+    const lastTrackVisible = trackPanel.scrollTop > 0 && lastTrack.getBoundingClientRect().bottom <= trackPanel.getBoundingClientRect().bottom + 1;
     state.matchReview.results.get('layout-smoke-track').candidates.push(alternateCandidate);
     const scoreSort = matchDialog.querySelector('[data-match-sort="matchScore"]');
     scoreSort.click(); scoreSort.click();
@@ -348,6 +363,7 @@ async function runLayoutSmokeTest({ evaluate, resize, capture }) {
     themeButton.click();
     await new Promise((resolve) => setTimeout(resolve, 20));
     const matchReview = {
+      lastTrackVisible,
       fitsViewport: matchBox.left >= 0 && matchBox.right <= innerWidth && matchBox.top >= 0 && matchBox.bottom <= innerHeight,
       sourceAfterScore: headings.at(-2) === 'Score' && headings.at(-1) === 'Source',
       candidateScrollOwned: getComputedStyle(candidateTable).overflowX === 'auto' && getComputedStyle(candidateTable).overflowY === 'auto',
@@ -366,6 +382,8 @@ async function runLayoutSmokeTest({ evaluate, resize, capture }) {
       themeRestored: root.dataset.theme === originalTheme
     };
     matchDialog.close();
+    state.records = state.records.filter((record) => !record.fileId.startsWith('match-review-'));
+    state.selectedIds = new Set(['layout-smoke-track']);
 
     const { showPreview } = await import('./components/app.js');
     showPreview({
@@ -489,9 +507,92 @@ async function runLayoutSmokeTest({ evaluate, resize, capture }) {
     };
     return { switchedTheme, restoredTheme, headerSettingsOpens, horizontalGrid, inspectorScroll, inspectorKeyboard, trackMenu, keyboardFocus, batchModal, activity, matchMenuFirstTheme, matchMenuSecondTheme, matchReview, previewLayout, lyricsLayout, lyricsReviewLayout, clear };
   })()`);
+  const selection = await evaluate(`(async () => {
+    const { state, applyMatchDraft, matchDraftSnapshot } = await import('./state/app-state.js');
+    const header = document.getElementById('selectAll');
+    const search = document.getElementById('globalSearch');
+    const refresh = () => search.dispatchEvent(new Event('input', { bubbles: true }));
+    const count = (expected) => state.selectedIds.size === expected &&
+      document.getElementById('librarySelection').textContent === expected + ' checked' &&
+      [...document.querySelectorAll('.table-row')].every(row =>
+        row.querySelector('input').checked === state.selectedIds.has(row.dataset.id));
+    const rows = () => document.querySelectorAll('.table-row input');
+    state.records = Array.from({ length: 632 }, (_, index) => ({
+      fileId: 'selection-' + index, absolutePath: '/synthetic/' + index + '.flac',
+      durationSeconds: 180,
+      metadata: { title: index < 12 ? '' : 'Track ' + index, album: index < 33 ? null : 'Album' }, status: {}
+    }));
+    refresh();
+    header.click();
+    const checkedPage = count(50) && header.checked && rows().length === 50 &&
+      [...rows()].every(checkbox => checkbox.checked);
+    const viewport = document.getElementById('tableViewport');
+    viewport.scrollTop = viewport.scrollHeight;
+    await new Promise(resolve => setTimeout(resolve, 0));
+    const checkedAtBottom = viewport.scrollTop > 0 && count(50) && rows()[49]?.checked;
+    viewport.scrollTop = 0;
+    let applied = 0;
+    let skipped = 0;
+    for (let index = 0; index < 50; index++) {
+      const record = state.records[index];
+      if (index >= 33 && index < 48) {
+        record.status = { matchStatus: 'no-match' };
+        continue;
+      }
+      const snapshot = matchDraftSnapshot(record.fileId);
+      const patch = index < 33 ? { album: 'Matched' } : { title: record.metadata.title };
+      if (index < 12) patch.title = 'Track ' + (700 + index);
+      const result = applyMatchDraft({ ...snapshot, fileId: record.fileId, patch }, snapshot);
+      if (result.appliedFields.length) applied++;
+      else skipped++;
+    }
+    refresh();
+    const afterAutoApply = applied === 33 && skipped === 2 && count(50) && header.checked &&
+      document.getElementById('allCount').textContent === '632' &&
+      document.getElementById('dirtyCount').textContent === '33' &&
+      [...rows()].filter(checkbox => checkbox.checked).length === 50;
+    document.querySelector('[data-sort="title"]').click();
+    const sortedDrafts = header.checked && count(50) &&
+      document.querySelector('.table-row .title-cell').textContent.trim() === 'Track 12' &&
+      document.querySelector('[data-id="selection-0"] .title-cell').textContent.trim() === 'Track 700';
+    header.click();
+    const clearedPage = count(0) && !header.checked && !header.indeterminate;
+    document.getElementById('lastPage').click();
+    header.click();
+    const lastPage = count(32) && header.checked;
+    document.getElementById('firstPage').click();
+    rows()[0].click();
+    const mixed = count(33) && header.indeterminate;
+    header.click();
+    const clearedMixed = count(32) && !header.indeterminate && !header.checked;
+    header.click();
+    const bothPages = count(82);
+    document.getElementById('deselectButton').click();
+    const clearedAll = count(0);
+    rows()[0].click();
+    rows()[3].dispatchEvent(new MouseEvent('click', { bubbles: true, shiftKey: true }));
+    const range = count(4);
+    rows()[3].dispatchEvent(new MouseEvent('click', { bubbles: true, shiftKey: true }));
+    const clearedRange = count(0);
+    search.value = 'Matched';
+    refresh();
+    header.click();
+    const filtered = count(33);
+    document.querySelector('[data-sort="album"]').click();
+    const sorted = count(33) && header.checked;
+    header.click();
+    const clearedFilter = count(0);
+    state.records = [];
+    state.drafts.clear();
+    search.value = '';
+    refresh();
+    return { checkedPage, checkedAtBottom, afterAutoApply, sortedDrafts, clearedPage, lastPage, mixed, clearedMixed,
+      bothPages, clearedAll, range, clearedRange, filtered, sorted, clearedFilter };
+  })()`);
   const virtualization = await evaluate(`(async () => {
     const { state } = await import('./state/app-state.js');
     const started = performance.now();
+    state.pageSize = 200;
     state.records = Array.from({ length: 1250 }, (_, index) => ({
       fileId: 'smoke-' + index, absolutePath: '/synthetic/' + index + '.flac', format: 'FLAC',
       durationSeconds: 180, metadata: { title: 'Track ' + index, artist: ['Artist'], album: 'Album', genre: ['Genre'], date: '2026', trackNumber: String(index + 1), trackTotal: '1250' },
@@ -500,7 +601,7 @@ async function runLayoutSmokeTest({ evaluate, resize, capture }) {
     const input = document.getElementById('globalSearch'); input.value = 'Track'; input.dispatchEvent(new Event('input', { bubbles: true }));
     await new Promise((resolve) => setTimeout(resolve, 0));
     const result = { elapsedMs: Math.round((performance.now() - started) * 10) / 10, total: state.records.length, renderedRows: document.querySelectorAll('.table-row').length };
-    state.records = []; input.value = ''; input.dispatchEvent(new Event('input', { bubbles: true }));
+    state.records = []; state.pageSize = 50; input.value = ''; input.dispatchEvent(new Event('input', { bubbles: true }));
     return result;
   })()`);
   const failed = results.some((result) => result.horizontalOverflow || result.zeroSizedCriticalRegion || result.outOfHorizontalBounds
@@ -520,8 +621,9 @@ async function runLayoutSmokeTest({ evaluate, resize, capture }) {
     || Object.values(interactions.lyricsLayout).some((value) => !value)
     || Object.values(interactions.lyricsReviewLayout).some((value) => !value)
     || Object.values(interactions.clear).some((value) => !value)
+    || Object.values(selection).some((value) => !value)
     || virtualization.total !== 1250 || virtualization.renderedRows >= 100;
-  return { passed: !failed, results, interactions, virtualization };
+  return { passed: !failed, results, interactions, selection, virtualization };
 }
 
 

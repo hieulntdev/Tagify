@@ -90,10 +90,10 @@ fn main() {
             let ephemeral = std::env::var_os("MUSIC_METADATA_WEBVIEW_EPHEMERAL")
                 .is_some_and(|flag| flag == "1");
             let data_dir = data_dir(app.handle(), ephemeral)?;
-            let dark = fs::read(data_dir.join("settings.json"))
+            let light = fs::read(data_dir.join("settings.json"))
                 .ok()
                 .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
-                .is_some_and(|settings| settings["theme"] == "dark");
+                .is_some_and(|settings| settings["theme"] == "light");
             let backend = Backend::launch(app.handle(), &data_dir)?;
             let webview_data = data_dir.join("webview");
             app.manage(AppState {
@@ -106,10 +106,10 @@ fn main() {
             let window = WebviewWindowBuilder::from_config(app, config)?
                 .data_directory(webview_data)
                 .incognito(ephemeral)
-                .background_color(if dark {
-                    (29, 29, 31, 255).into()
-                } else {
+                .background_color(if light {
                     (245, 245, 247, 255).into()
+                } else {
+                    (29, 29, 31, 255).into()
                 })
                 .on_navigation(|url| {
                     let local = matches!(

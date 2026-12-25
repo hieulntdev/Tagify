@@ -190,6 +190,8 @@ function renderSummary(editedFileId) {
   const selectedVisible = visiblePage.filter((record) => state.selectedIds.has(record.fileId)).length;
   $('#selectAll').checked = visiblePage.length > 0 && selectedVisible === visiblePage.length;
   $('#selectAll').indeterminate = selectedVisible > 0 && selectedVisible < visiblePage.length;
+  $('#selectAll').ariaLabel = selectedVisible ? 'Deselect tracks on this page' : 'Select all tracks on this page';
+  $('#selectAll').title = $('#selectAll').ariaLabel;
   $('#selectAll').disabled = !visiblePage.length;
   $('#trackCount').textContent = `${statuses.length.toLocaleString()} imported`;
   const draftCount = statuses.filter((status) => status.dirty).length;
@@ -576,6 +578,7 @@ async function importSelection(type) {
   setLocked(true);
   const result = await guarded(async () => unwrap(await (type === 'files' ? window.musicApp.library.pickFiles() : window.musicApp.library.pickFolder())));
   if (!result || result.canceled) { setLocked(false); return; }
+  showActivityJobs();
   if (!activeJobs.size) {
     $('#jobTitle').textContent = 'Scanning library…';
     $('#jobProgress').value = 0;
@@ -662,8 +665,11 @@ function displayValue(value) { if (Array.isArray(value)) return value.join('; ')
 
 function preserveMatchFocus(render) {
   const dialog = $('#matchDialog');
+  const trackPanel = dialog.querySelector('.match-track-panel');
+  const scrollTop = trackPanel.scrollTop;
   const focusKey = dialog.contains(document.activeElement) ? document.activeElement.dataset.focusKey : null;
   render();
+  trackPanel.scrollTop = scrollTop;
   if (focusKey) dialog.querySelector(`[data-focus-key="${CSS.escape(focusKey)}"]`)?.focus({ preventScroll: true });
 }
 
@@ -932,6 +938,7 @@ async function startAutoMatch() {
   const batch = { snapshots, jobId: null };
   autoMatchBatch = batch;
   const fileIds = [...snapshots.keys()];
+  showActivityJobs();
   const { job, progress } = await startJob(() => window.musicApp.match.startBatch(fileIds, 'auto-apply'), `Starting Auto Apply for ${fileIds.length} checked track(s)…`);
   if (!job) {
     if (autoMatchBatch === batch) autoMatchBatch = null;
@@ -942,8 +949,6 @@ async function startAutoMatch() {
   for (const provider of job.providers || []) {
     if (!provider.available && provider.mode !== 'fingerprint') log(`${provider.displayName} unavailable: ${provider.reason}`);
   }
-  setActivityExpanded(true);
-  $('[data-activity="jobs"]').click();
 }
 
 async function acceptMatchDraft(proposal) {
@@ -1077,6 +1082,7 @@ async function startMatchBatch() {
   if (!review) return;
   matchStarting = true;
   renderMatchReview();
+  showActivityJobs();
   const { job, progress } = await startJob(() => window.musicApp.match.startBatch(review.fileIds), `Starting Auto Match for ${review.fileIds.length} track(s)…`);
   matchStarting = false;
   if (!job || state.matchReview !== review) { renderMatchReview(); return; }
@@ -1255,7 +1261,10 @@ async function applySelection(fileId, selection) {
   }
   const reviewed = await guarded(async () => unwrap(await window.musicApp.metadata.markReviewed(fileId)));
   if (!reviewed || state.matchReview !== review || !getRecord(fileId)) return false;
-  replaceRecord(reviewed, false, false);
+  if (getRecord(fileId).status?.reviewStatus !== 'reviewed') {
+    replaceRecord(reviewed, false, false);
+    renderSummary(fileId);
+  }
   review.applied.add(fileId);
   return true;
 }
@@ -1507,6 +1516,11 @@ function setInspectorExpanded(expanded) {
   button.title = label;
 }
 
+function showActivityJobs() {
+  setActivityExpanded(true);
+  $('[data-activity="jobs"]').click();
+}
+
 function setActivityExpanded(expanded) {
   $('#activityPanel').hidden = !expanded;
   $('#activityButton').setAttribute('aria-expanded', String(expanded));
@@ -1659,9 +1673,9 @@ function bindEvents() {
     if (event.target.closest('.column-resizer')) return;
     const column = button.dataset.sort;
     state.sort = { column, direction: state.sort.column === column && state.sort.direction === 'asc' ? 'desc' : 'asc' };
-    renderSortHeaders(); goToPage(1);
+    renderSortHeaders(); renderSummary();
   }));
-  $('#selectAll').addEventListener('change', (event) => { pagedRecords().records.forEach((record) => event.target.checked ? state.selectedIds.add(record.fileId) : state.selectedIds.delete(record.fileId)); renderSummary(); });
+  $('#selectAll').addEventListener('change', () => table.togglePageSelection());
   $('#firstPage').addEventListener('click', () => goToPage(1));
   $('#previousPage').addEventListener('click', () => goToPage(state.currentPage - 1));
   $('#nextPage').addEventListener('click', () => goToPage(state.currentPage + 1));
@@ -1815,7 +1829,7 @@ async function saveSettings() {
   const settings = await guarded(async () => unwrap(await window.musicApp.settings.set(patch)));
   setDialogPending(form, false);
   if (!settings) { $('#saveSettings').focus(); return; }
-  state.settings = { ...state.settings, ...settings };
+  state.settings = { ...state.settings, ...settings, theme: state.settings.theme };
   $('#settingsDialog').close();
   const record = getRecord(state.activeId);
   if (record) renderLyrics(record);
@@ -1823,12 +1837,21 @@ async function saveSettings() {
 }
 
 async function initialize() {
-  bindEvents();
   for (const marker of $$('.status-dot')) marker.append(icon('dot'));
   renderSortHeaders(); renderIssues(); renderOutputFolder(); renderSummary();
   const status = await guarded(async () => unwrap(await window.musicApp.app.status()));
-  if (status) { state.settings = status.settings; state.outputFolder = status.outputFolder || ''; renderOutputFolder(); applyTheme(status.settings.theme, false); renderWorkerStatus(status.worker); if (!status.worker.ready && status.worker.code) issue(status.worker.message, status.worker.code); else log(status.worker.message); }
+  if (status) {
+    state.settings = status.settings;
+    state.outputFolder = status.outputFolder || '';
+    renderOutputFolder();
+    renderWorkerStatus(status.worker);
+    if (!status.worker.ready && status.worker.code) issue(status.worker.message, status.worker.code);
+    else log(status.worker.message);
+  }
   else renderWorkerStatus({ ready: false });
+  applyTheme(state.settings.theme === 'light' ? 'light' : 'dark', false);
+  document.documentElement.classList.remove('initializing');
+  bindEvents();
   await reloadLibrary();
   window.musicApp.jobs.onProgress(updateJob);
   window.musicApp.match.onDraftProposal(acceptMatchDraft);
