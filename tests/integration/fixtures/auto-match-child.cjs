@@ -3,14 +3,18 @@
 const childProcess = require('node:child_process');
 const fs = require('node:fs');
 const readline = require('node:readline');
+const { setTimeout: delay } = require('node:timers/promises');
 
 if (require.main === module) {
   const lines = readline.createInterface({ input: process.stdin });
-  lines.on('line', (line) => {
+  lines.on('line', async (line) => {
     const { requestId, action, payload } = JSON.parse(line);
     fs.appendFileSync(process.env.AUTO_MATCH_WORKER_ACTIONS, action + '\n');
     let result = {};
-    if (action === 'ping') result = { workerVersion: 'fixture', mutagenAvailable: true };
+    if (action === 'ping') {
+      await delay(500);
+      result = { workerVersion: 'fixture', mutagenAvailable: true };
+    }
     else if (action === 'scan') result = {
       records: payload.paths.map((absolutePath, index) => ({
         fileId: 'fixture-' + index,

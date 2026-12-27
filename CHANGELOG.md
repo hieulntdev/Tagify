@@ -1,5 +1,17 @@
 # Changelog
 
+## [1.1.0]
+
+### Changed
+
+- Show the workspace and library while the metadata worker starts. The status indicator shows when the worker is starting, ready, or unavailable.
+- Use the same dropdown arrow for the page size selector as for other controls.
+- Use Semantic Versioning for releases and check that the package and Tauri versions agree before building.
+
+### Fixed
+
+- Keep the latest worker status when a startup event arrives before the initial status request finishes.
+
 ## [1.0.4]
 
 ### Changed

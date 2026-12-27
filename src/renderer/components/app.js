@@ -1598,15 +1598,19 @@ function bindActionMenu(button, menu) {
 }
 
 function renderWorkerStatus(worker) {
-  const indicator = icon(worker.ready ? 'dot' : 'issue');
-  if (worker.ready) indicator.classList.add('worker-dot');
+  const unavailable = !worker.ready && !worker.starting;
+  const indicator = icon(unavailable ? 'issue' : 'dot');
+  if (!unavailable) indicator.classList.add('worker-dot');
   const label = document.createElement('span');
-  label.textContent = worker.ready ? 'Metadata worker ready' : 'Metadata worker unavailable';
+  label.textContent = worker.starting ? worker.message : worker.ready ? 'Metadata worker ready' : 'Metadata worker unavailable';
   label.title = worker.message || '';
   const status = $('#workspaceStatus');
   status.classList.toggle('worker-ready', worker.ready);
-  status.classList.toggle('worker-unavailable', !worker.ready);
+  status.classList.toggle('worker-unavailable', unavailable);
   status.replaceChildren(indicator, label);
+  if (worker.starting || !worker.message) return;
+  if (worker.ready) log(worker.message);
+  else issue(worker.message, worker.code || 'WORKER_UNAVAILABLE');
 }
 
 function bindEvents() {
@@ -1839,16 +1843,19 @@ async function saveSettings() {
 async function initialize() {
   for (const marker of $$('.status-dot')) marker.append(icon('dot'));
   renderSortHeaders(); renderIssues(); renderOutputFolder(); renderSummary();
+  // An event received during app:status takes precedence over its snapshot.
+  let receivedWorkerStatus = false;
+  window.musicApp.events.onWorkerStatus((worker) => {
+    receivedWorkerStatus = true;
+    renderWorkerStatus(worker);
+  });
   const status = await guarded(async () => unwrap(await window.musicApp.app.status()));
   if (status) {
     state.settings = status.settings;
     state.outputFolder = status.outputFolder || '';
     renderOutputFolder();
-    renderWorkerStatus(status.worker);
-    if (!status.worker.ready && status.worker.code) issue(status.worker.message, status.worker.code);
-    else log(status.worker.message);
   }
-  else renderWorkerStatus({ ready: false });
+  if (!receivedWorkerStatus) renderWorkerStatus(status?.worker || { ready: false });
   applyTheme(state.settings.theme === 'light' ? 'light' : 'dark', false);
   document.documentElement.classList.remove('initializing');
   bindEvents();
@@ -1870,7 +1877,6 @@ async function initialize() {
     if (state.activeId === record.fileId && getRecord(record.fileId)) fillEditor(record);
   });
   window.musicApp.library.onRefresh(reloadLibrary);
-  window.musicApp.events.onWorkerStatus((workerStatus) => { renderWorkerStatus(workerStatus); if (workerStatus.ready) log(workerStatus.message); else issue(workerStatus.message, workerStatus.code || 'WORKER_UNAVAILABLE'); });
   window.musicApp.events.onWorkerEvent((event) => { if (event.event === 'scan-progress' && controlsLocked && !activeJobs.size) { $('#jobTitle').textContent = 'Scanning library…'; $('#jobProgress').value = event.total ? event.processed / event.total * 100 : 0; $('#jobProgressText').textContent = `${event.processed} / ${event.total} tracks`; $('#jobCurrent').textContent = event.path; } });
   window.musicApp.events.onDiagnostic((entry) => { if (entry.message) log(entry.message); });
 }

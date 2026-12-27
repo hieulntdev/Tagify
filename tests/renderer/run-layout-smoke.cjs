@@ -57,15 +57,16 @@ async function main() {
   try {
     await delay(1200);
     const startup = await evaluate(`(async () => {
-      const status = await window.musicApp.app.status();
       const search = document.getElementById('globalSearch');
       const start = performance.now();
       while (!document.getElementById('logViewport').textContent.includes('Metadata worker ready.')) {
-        if (performance.now() - start > 4000) break;
+        if (performance.now() - start > 8000) break;
         await new Promise(resolve => setTimeout(resolve, 30));
       }
+      const status = await window.musicApp.app.status();
       return {
         worker: status.result?.worker,
+        workerReady: document.getElementById('workspaceStatus').classList.contains('worker-ready'),
         renderer: Boolean(search && document.getElementById('importFilesButton')),
         title: document.title,
         brand: document.querySelector('.brand strong')?.textContent,
@@ -73,6 +74,7 @@ async function main() {
       };
     })()`);
     assert.equal(startup.worker?.ready, true, JSON.stringify(startup));
+    assert.equal(startup.workerReady, true, JSON.stringify(startup));
     assert.equal(startup.renderer, true);
     assert.equal(startup.title, productName);
     assert.equal(startup.brand, productName);

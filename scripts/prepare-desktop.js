@@ -4,7 +4,18 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { execFileSync } = require('node:child_process');
 const { buildSync } = require('esbuild');
-const { bundle: { macOS } } = require('../src-tauri/tauri.conf.json');
+const { version } = require('../package.json');
+const lock = require('../package-lock.json');
+const { version: tauriVersion, bundle: { macOS } } = require('../src-tauri/tauri.conf.json');
+
+const component = '(?:0|[1-9][0-9]*)';
+const releaseVersion = new RegExp(`^${component}\\.${component}\\.${component}$`);
+if (typeof version !== 'string' || !releaseVersion.test(version)) {
+  throw new Error('Expected a Tagify version in MAJOR.MINOR.PATCH format without leading zeros.');
+}
+if (lock.version !== version || lock.packages[''].version !== version || tauriVersion !== version) {
+  throw new Error(`Synchronize the Tagify version in package-lock.json and tauri.conf.json with package.json (${version}).`);
+}
 
 function checkMacOSPython(python, target) {
   // Query the same shared library PyInstaller will embed in the worker.

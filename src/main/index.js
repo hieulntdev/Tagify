@@ -34,10 +34,10 @@ const outputFolderSession = new OutputFolderSession();
 const jobs = new JobManager();
 const musicBrainz = new MusicBrainzService();
 const metadataMatcher = new MetadataMatchService({ musicBrainz, getSettings: readSettings });
-const lrclib = new LrclibService({ userAgent: `Tagify/${process.env.MUSIC_METADATA_APP_VERSION || '1.0.4'}` });
+const lrclib = new LrclibService({ userAgent: `Tagify/${process.env.MUSIC_METADATA_APP_VERSION || '1.1.0'}` });
 const shutdownController = new AbortController();
 let worker;
-let workerStatus = { ready: false, message: 'Starting metadata worker…' };
+let workerStatus = { ready: false, starting: true, message: 'Starting metadata worker…' };
 let shuttingDown = false;
 let shutdownPromise = null;
 
@@ -787,7 +787,8 @@ lines.on('line', async (line) => {
     if (message.error) pending?.reject(new AppError('NATIVE_ERROR', message.error));
     else pending?.resolve(payload);
   } else if (kind === 'invoke') {
-    await started;
+    // Settings and the in-memory library are available before the worker handshake.
+    if (channel !== 'app:status' && channel !== 'library:list') await started;
     writeMessage({ kind: 'result', id, payload: await dispatch(channel, payload) });
   }
 });

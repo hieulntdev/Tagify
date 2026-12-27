@@ -2,7 +2,7 @@
 
 A local-first Tauri v2 desktop utility for reviewing and editing audio metadata. It uses the system WebView, an HTML/CSS/JavaScript frontend, and a Python/Mutagen worker. MusicBrainz, iTunes, Deezer, optional Discogs, and AcoustID fingerprint results are suggestion sources only. Changes reach audio files only through the explicit Preview & Save flow.
 
-Tagify 1.0.4 targets macOS 13.5 or later on Apple Silicon and Intel, and Windows x64 with WebView2.
+Tagify 1.1.0 targets macOS 13.5 or later on Apple Silicon and Intel, and Windows x64 with WebView2.
 
 - `src/renderer` contains the UI and browser state.
 - `src/tauri/bridge.js` connects `window.musicApp` to Tauri commands and events.
@@ -93,6 +93,12 @@ npm run build -- --bundles nsis,msi -- --locked
 Tauri creates packages under `src-tauri/target/release/bundle`. The default macOS configuration uses ad-hoc signing for local tests. Place verified test packages in `build/test/<os>/<arch>/<version>/` and retain the original bundle names.
 
 The packages ship both backend executables. End users need the system WebView. macOS builds target macOS 13.5 and later with WKWebView. Supported Windows 10/11 versions use the Evergreen WebView2 Runtime, which the installer can fetch if needed. `fpcalc` remains optional. Portable Windows distribution would require the app plus both sidecar executables and a preinstalled compatible WebView2. Windows ARM64 requires native ARM64 Node, Rust, Python, and PyInstaller support, plus native verification. Separate macOS bundles avoid mixing incompatible architectures in the Node/Python sidecars.
+
+### Release versioning
+
+Tagify uses [Semantic Versioning 2.0.0](https://semver.org/spec/v2.0.0.html). Keep the current version during development and test builds. Record pending changes under `Unreleased` in CHANGELOG.md.
+
+For a new release, compare all changes with the latest published release. Increment MAJOR for incompatible changes, MINOR for compatible features or substantial improvements, or PATCH for compatible fixes and maintenance. Use the highest applicable increment and reset the components to its right to zero. Keep the same target on retries. See [AGENTS.md](AGENTS.md) for the version checks and release workflow.
 
 ### Release builds
 

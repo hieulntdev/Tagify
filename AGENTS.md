@@ -317,35 +317,119 @@ Chỉ chỉnh sửa .gitignore khi cần thiết.
 
 ### Version Format
 
-Tagify sử dụng Custom Sequential Versioning:
+Tagify sử dụng Semantic Versioning 2.0.0 (SemVer):
 
     MAJOR.MINOR.PATCH
 
-- MAJOR: số nguyên không âm.
-- MINOR: từ 0 đến 9.
-- PATCH: từ 0 đến 9.
+- MAJOR: phiên bản có thay đổi không tương thích ngược.
+- MINOR: phiên bản bổ sung tính năng tương thích ngược.
+- PATCH: phiên bản sửa lỗi tương thích ngược.
+- Mỗi thành phần là số nguyên không âm.
+- Không giới hạn MINOR và PATCH ở giá trị 9.
 - Không sử dụng số 0 thừa ở đầu mỗi thành phần.
+- Không sử dụng pre-release hoặc build metadata cho bản
+  RELEASE chính thức, trừ khi user yêu cầu.
+
+Ví dụ version hợp lệ:
+
+    1.0.0
+    1.1.10
+    1.15.23
+    2.10.0
+    3.0.0
+
+### Compatibility Contract
+
+Khi xác định tính tương thích ngược của Tagify, cần
+đánh giá các giao diện và hành vi đã được công bố hoặc
+cam kết hỗ trợ, bao gồm:
+
+- Chức năng hiện có của ứng dụng.
+- Public API và CLI, nếu có.
+- Định dạng dữ liệu và metadata được hỗ trợ.
+- Application settings và configuration.
+- Khả năng đọc dữ liệu từ phiên bản trước.
+- Khả năng nâng cấp từ phiên bản trước.
+- Các integration contract được hỗ trợ.
+
+Không xem mọi thay đổi kiến trúc nội bộ hoặc UI
+là breaking change nếu vẫn đảm bảo tính tương thích.
 
 ### Increment Rules
 
-- PATCH < 9: tăng PATCH thêm 1.
-- PATCH = 9 và MINOR < 9:
-  đặt PATCH = 0, tăng MINOR thêm 1.
-- PATCH = 9 và MINOR = 9:
-  đặt PATCH = 0, MINOR = 0, tăng MAJOR thêm 1.
+#### MAJOR
+
+Tăng MAJOR thêm 1, đặt MINOR và PATCH về 0 khi:
+
+- Có breaking change.
+- Thay đổi hoặc loại bỏ API không tương thích ngược.
+- Loại bỏ chức năng, định dạng hoặc integration
+  đã được cam kết hỗ trợ.
+- Thay đổi cấu trúc dữ liệu hoặc configuration khiến
+  phiên bản mới không thể sử dụng dữ liệu cũ theo
+  quy trình nâng cấp được hỗ trợ.
 
 Ví dụ:
 
-    1.1.8 -> 1.1.9
-    1.1.9 -> 1.2.0
-    1.9.9 -> 2.0.0
-    2.9.9 -> 3.0.0
+    1.8.12 -> 2.0.0
+    2.15.3 -> 3.0.0
 
-Không sử dụng:
+#### MINOR
 
-    1.1.10
-    1.10.0
-    2.1.10
+Tăng MINOR thêm 1, đặt PATCH về 0 khi:
+
+- Bổ sung tính năng mới tương thích ngược.
+- Mở rộng chức năng hiện có.
+- Bổ sung module, công cụ hoặc workflow mới.
+- Bổ sung API hoặc integration tương thích ngược.
+- Đánh dấu một public API là deprecated.
+- Cải tiến đáng kể chức năng hoặc trải nghiệm sử dụng
+  mà không tạo breaking change.
+
+Ví dụ:
+
+    1.5.8 -> 1.6.0
+    1.9.5 -> 1.10.0
+
+#### PATCH
+
+Tăng PATCH thêm 1, giữ nguyên MAJOR và MINOR khi
+bản release chỉ chứa các thay đổi tương thích ngược
+ở mức sửa lỗi hoặc bảo trì, bao gồm:
+
+- Sửa lỗi chức năng.
+- Sửa lỗi giao diện.
+- Sửa lỗi bảo mật.
+- Sửa lỗi hiệu năng.
+- Sửa lỗi build hoặc installer.
+- Thay đổi nội bộ nhỏ, không bổ sung chức năng
+  và không tạo breaking change.
+
+Ví dụ:
+
+    1.5.8 -> 1.5.9
+    1.5.9 -> 1.5.10
+    1.5.99 -> 1.5.100
+
+### Change Classification
+
+Khi một RELEASE chứa nhiều loại thay đổi, áp dụng
+mức version cao nhất:
+
+    MAJOR > MINOR > PATCH
+
+Ví dụ:
+
+- Bug fixes + New feature = MINOR.
+- UI fixes + Performance fixes = PATCH.
+- New feature + Breaking change = MAJOR.
+
+Không tăng version nhiều lần cho từng thay đổi
+trong cùng một RELEASE.
+
+Việc phân loại phải dựa trên tác động thực tế và
+tính tương thích, không dựa trên số lượng file,
+số dòng code hoặc tên commit.
 
 ### Version Policy
 
@@ -354,24 +438,64 @@ Không sử dụng:
 | Fix bug | Giữ nguyên |
 | Update UI | Giữ nguyên |
 | New feature | Giữ nguyên |
+| Refactoring | Giữ nguyên |
 | TEST BUILD | Giữ nguyên |
-| RELEASE BUILD mới | Tăng đúng một bước |
-| Version được user chỉ định | Sử dụng version đó |
+| RELEASE BUILD mới | Tăng theo SemVer |
+| Version được user chỉ định | Kiểm tra và sử dụng version đó |
 | Retry RELEASE BUILD | Giữ version đích |
+| Không có thay đổi cần release | Giữ nguyên |
 
-- Không tự tăng version dựa trên mức độ thay đổi source.
-- Yêu cầu clean source và build final mặc định tăng version.
+- Chỉ tăng version khi chuẩn bị một RELEASE mới.
+- Không tự tăng version trong quá trình phát triển,
+  sửa lỗi, refactoring hoặc TEST BUILD.
+- Khi chuẩn bị RELEASE mới, phải phân tích toàn bộ
+  thay đổi kể từ RELEASE chính thức gần nhất.
+- Phải xác định rõ mức tăng MAJOR, MINOR hoặc PATCH
+  và lý do trước khi cập nhật version.
+- Yêu cầu clean source và build final mặc định được
+  xem là yêu cầu chuẩn bị RELEASE mới.
 - Yêu cầu nâng version mặc định thực hiện RELEASE BUILD.
-- Nếu user yêu cầu nâng version và build final trong cùng
-  một nhiệm vụ, chỉ tăng version một lần.
-- Khi RELEASE thất bại, tiếp tục retry cùng version đích,
-  kể cả ở session tiếp theo.
+- Nếu user yêu cầu nâng version và build final trong
+  cùng một nhiệm vụ, chỉ tăng version một lần.
+- Nếu user chỉ định version không phù hợp với SemVer
+  hoặc release history, phải xác nhận trước khi áp dụng.
+- Khi RELEASE BUILD thất bại, tiếp tục retry cùng
+  version đích, kể cả ở session tiếp theo.
 - Nếu không xác định được đây là retry hay RELEASE mới,
-  xác nhận với user trước khi tăng version.
+  phải xác nhận với user trước khi tăng version.
+- Không thay đổi nội dung artifact của một version
+  đã được phát hành chính thức.
+- Không tái sử dụng version đã phát hành cho source
+  hoặc artifact có nội dung khác.
+
+### Version Analysis
+
+Trước khi xác định version cho RELEASE mới, phải:
+
+1. Xác định RELEASE chính thức gần nhất.
+2. Kiểm tra CHANGELOG.md.
+3. Kiểm tra Git tags và release history có sẵn.
+4. Kiểm tra Git commits và source diff kể từ RELEASE
+   chính thức gần nhất.
+5. Phân loại toàn bộ thay đổi theo SemVer.
+6. Xác định mức tăng version cao nhất.
+7. Tính toán version đích.
+8. Kiểm tra version đích chưa được phát hành.
+9. Đồng bộ version trước khi thực hiện RELEASE BUILD.
+
+Không được chỉ dựa vào version trong package.json
+để xác định RELEASE gần nhất.
+
+Nếu CHANGELOG.md không đầy đủ, phải đối chiếu với
+Git history và source diff để xác định thay đổi thực tế.
+
+Nếu không đủ dữ liệu để xác định version chính xác,
+phải báo cáo và xác nhận với user.
 
 ### Version Synchronization
 
-Kiểm tra các vị trí chứa version của Tagify, bao gồm:
+Kiểm tra tất cả vị trí chứa version của Tagify,
+bao gồm nhưng không giới hạn:
 
 - package.json
 - package-lock.json
@@ -379,17 +503,48 @@ Kiểm tra các vị trí chứa version của Tagify, bao gồm:
 - src-tauri/Cargo.lock (package tagify)
 - src-tauri/tauri.conf.json
 - backend/worker.py (WORKER_VERSION)
-- src/main/index.js (version dự phòng cho LRCLIB User-Agent
-  khi thiếu MUSIC_METADATA_APP_VERSION)
+- src/main/index.js (version dự phòng cho LRCLIB
+  User-Agent khi thiếu MUSIC_METADATA_APP_VERSION)
 - Build configuration
+- CI/CD configuration
 - README.md
 - CHANGELOG.md
-- src/renderer/index.html (version label #appVersion ở footer)
+- src/renderer/index.html (version label #appVersion
+  ở footer)
 - Application và installer metadata
+- Build artifact naming
 
-Chỉ đồng bộ version thuộc Tagify.
-Không thay đổi version của dependency hoặc release history.
-Không hardcode version hiện tại trong AGENTS.md.
+Rules:
+
+- Chỉ đồng bộ version thuộc Tagify.
+- Phải kiểm tra tất cả vị trí chứa version thực tế
+  trong source hiện tại.
+- Không thay đổi version của dependency.
+- Không chỉnh sửa release history đã được phát hành.
+- Không đổi tên hoặc xóa Git tags đã phát hành.
+- Không hardcode version hiện tại trong AGENTS.md.
+- Không thay đổi logic ứng dụng chỉ để đồng bộ version.
+- Đảm bảo version hiển thị trong UI, application
+  metadata và installer nhất quán với version đích.
+
+### Semantic Versioning Migration
+
+Khi chuyển đổi từ Custom Sequential Versioning sang
+Semantic Versioning:
+
+- Giữ nguyên toàn bộ version đã được phát hành.
+- Giữ nguyên Git tags và GitHub Releases hiện có.
+- Không đánh lại số version trong release history.
+- Sử dụng RELEASE chính thức gần nhất làm baseline.
+- Áp dụng Semantic Versioning cho các RELEASE tiếp theo.
+- Không tự động tăng MAJOR chỉ vì thay đổi quy tắc
+  quản lý version.
+- Chỉ điều chỉnh version của bản chưa phát hành nếu
+  version đó chưa phù hợp với Semantic Versioning.
+
+Reference:
+
+    https://semver.org/spec/v2.0.0.html
 
 
 ## 9. BUILD & RELEASE WORKFLOW

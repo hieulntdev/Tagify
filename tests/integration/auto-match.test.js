@@ -69,7 +69,13 @@ test('auto batch stages independent drafts over IPC, handles conflicts and cance
     assert.fail('Timed out waiting for ' + channel);
   };
 
+  const startup = await invoke('app:status');
+  assert.equal(startup.worker.starting, true);
+  assert.equal(startup.worker.ready, false);
+  assert.equal(startup.settings.theme, 'dark');
+  assert.deepEqual(await invoke('library:list'), []);
   const picks = await invoke('library:pick-files');
+  assert.equal(events.find((event) => event.channel === 'worker:status')?.payload.ready, true);
   const { records } = await invoke('library:scan', { paths: picks.paths });
   editor.state.records = records;
   const ids = records.map((record) => record.fileId);

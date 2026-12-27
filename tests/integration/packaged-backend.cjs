@@ -96,12 +96,14 @@ test('packaged sidecars preserve the metadata workflow and source audio', { time
   const backend = startBackend(data, native);
   context.after(() => backend.child.kill());
   const status = await success(backend, 'app:status');
-  assert.equal(status.worker.ready, true, status.worker.message);
+  assert.ok(status.worker.ready || status.worker.starting, status.worker.message);
   assert.equal(status.settings.theme, 'dark');
   assert.equal(status.outputFolder, '');
   assert.equal((await backend.request('not:an-api')).error.code, 'UNAUTHORIZED');
   assert.equal((await backend.request('library:scan', { paths: [input] })).error.code, 'INVALID_PATH');
   assert.deepEqual(await success(backend, 'library:pick-folder'), { canceled: true, paths: [] });
+  const worker = backend.received.find((event) => event.channel === 'worker:status')?.payload;
+  assert.equal(worker?.ready, true, worker?.message);
   const picked = await success(backend, 'library:pick-files');
   const scan = await success(backend, 'library:scan', { paths: picked.paths, recursive: true });
   assert.equal(scan.records.length, 2);
