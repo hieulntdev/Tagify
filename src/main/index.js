@@ -26,6 +26,8 @@ const handlers = new Map();
 const nativeRequests = new Map();
 let nativeRequestId = 0;
 const library = new Map();
+let libraryGeneration = 0;
+let resettingLibrary = false;
 const importedRoots = new Set();
 const stagedArtwork = new Map();
 const pendingDrafts = new Map();
@@ -35,7 +37,7 @@ const outputFolderSession = new OutputFolderSession();
 const jobs = new JobManager();
 const musicBrainz = new MusicBrainzService();
 const metadataMatcher = new MetadataMatchService({ musicBrainz, getSettings: readSettings });
-const lrclib = new LrclibService({ userAgent: `Tagify/${process.env.MUSIC_METADATA_APP_VERSION || '1.2.0'}` });
+const lrclib = new LrclibService({ userAgent: `Tagify/${process.env.MUSIC_METADATA_APP_VERSION || '1.3.0'}` });
 const shutdownController = new AbortController();
 let worker;
 let workerStatus = { ready: false, starting: true, message: 'Starting metadata worker…' };
@@ -45,7 +47,7 @@ let shutdownPromise = null;
 function settingsPath() { return path.join(dataDir, 'settings.json'); }
 function defaults() {
   return {
-    theme: 'dark', recursiveImport: true, panelRatio: 0.65, acoustIdApiKey: '', discogsToken: '', fpcalcPath: '',
+    theme: 'dark', recursiveImport: true, confirmImport: true, panelRatio: 0.65, acoustIdApiKey: '', discogsToken: '', fpcalcPath: '',
     enableLyricsLookup: true, preferSyncedLyrics: true, preserveExistingLyrics: true,
     exportLrcSidecar: false, requireLyricsReview: true
   };
@@ -63,6 +65,7 @@ function writeSettings(patch) {
   const allowed = {};
   if (patch.theme === 'light' || patch.theme === 'dark') allowed.theme = patch.theme;
   if (typeof patch.recursiveImport === 'boolean') allowed.recursiveImport = patch.recursiveImport;
+  if (typeof patch.confirmImport === 'boolean') allowed.confirmImport = patch.confirmImport;
   if (Number.isFinite(patch.panelRatio)) allowed.panelRatio = Math.min(0.75, Math.max(0.45, patch.panelRatio));
   if (typeof patch.acoustIdApiKey === 'string' && patch.acoustIdApiKey.length <= 200) allowed.acoustIdApiKey = patch.acoustIdApiKey.trim();
   if (typeof patch.discogsToken === 'string' && patch.discogsToken.length <= 500) allowed.discogsToken = patch.discogsToken.trim();
@@ -112,6 +115,9 @@ function handle(channel, callback) {
 
 async function dispatch(channel, payload) {
   if (shuttingDown) return { ok: false, error: { code: 'APP_SHUTTING_DOWN', message: 'The application is shutting down.' } };
+  if (resettingLibrary && channel !== 'match:draft-result') {
+    return { ok: false, error: { code: 'IMPORT_BUSY', message: 'The current library is being replaced.' } };
+  }
   const handler = handlers.get(channel);
   if (!handler) return { ok: false, error: { code: 'UNAUTHORIZED', message: 'Unknown application request.' } };
   try { return { ok: true, result: await handler(payload) }; }
@@ -455,14 +461,38 @@ function registerHandlers() {
     result.filePaths.forEach((folder) => importedRoots.add(path.resolve(folder)));
     return { canceled: false, paths: result.filePaths };
   });
-  handle('library:scan', async (payload) => {
+  function selectedPaths(payload) {
     object(payload, 'scan request');
     const paths = stringArray(payload.paths, 'paths', 2000).map((entry) => path.resolve(entry));
     for (const selected of paths) {
       const allowed = [...importedRoots].some((root) => selected === root || path.dirname(selected) === root || selected.startsWith(`${root}${path.sep}`));
       if (!allowed) throw new AppError('INVALID_PATH', 'Scan paths must come from the native import dialog.');
     }
-    const result = await worker.request('scan', { paths, recursive: payload.recursive !== false }, 10 * 60 * 1000);
+    return paths;
+  }
+  handle('library:reset-for-import', async (payload) => {
+    if (!selectedPaths(payload).length) throw new AppError('INVALID_PATH', 'Select files or a folder to import.');
+    resettingLibrary = true;
+    try {
+      if (!await jobs.resetForImport()) {
+        throw new AppError('IMPORT_BUSY', 'Current tasks are still stopping. Try importing again when they finish.');
+      }
+      libraryGeneration++;
+      library.clear();
+      previews.clear();
+      cleanupTemporaryArtwork();
+      return { cleared: true };
+    } finally {
+      resettingLibrary = false;
+    }
+  });
+  handle('library:scan', async (payload) => {
+    const paths = selectedPaths(payload);
+    const generation = libraryGeneration;
+    const result = await worker.request('scan', {
+      paths, recursive: payload.recursive !== false, scanId: payload.scanId
+    }, 10 * 60 * 1000);
+    if (generation !== libraryGeneration) return { records: [], errors: [], discovered: 0 };
     for (const record of result.records) library.set(record.fileId, record);
     return { ...result, records: result.records.map((record) => publicRecord(record, false)) };
   });
@@ -479,8 +509,10 @@ function registerHandlers() {
   handle('metadata:get', async (payload) => {
     const id = string(object(payload).fileId, 'fileId', { max: 128, allowEmpty: false });
     const record = recordFor(id);
+    const generation = libraryGeneration;
     try {
       const fresh = await worker.request('read_metadata', { path: record.absolutePath });
+      if (generation !== libraryGeneration) throw new AppError('FILE_NOT_FOUND', 'The library has been replaced.');
       // A match or review can finish while the worker is reading the file.
       const previousStatus = recordStatusObject(recordFor(id));
       const hasOtherError = Boolean(previousStatus.saveError || previousStatus.matchError || previousStatus.error || previousStatus.failed);
@@ -496,7 +528,7 @@ function registerHandlers() {
       library.set(id, merged);
       return merged;
     } catch (error) {
-      updateRecordStatus(id, { processingStatus: 'error', readError: statusError(error, 'READ_FAILED') });
+      if (generation === libraryGeneration) updateRecordStatus(id, { processingStatus: 'error', readError: statusError(error, 'READ_FAILED') });
       throw error;
     }
   });

@@ -155,6 +155,13 @@ test('auto batch stages independent drafts over IPC, handles conflicts and cance
   assert.ok(manualResult.results[id].providerErrors.length);
   assert.ok(originals.every((file) => fs.readFileSync(file, 'utf8') === 'source fixture'));
   assert.deepEqual(fs.readFileSync(actions, 'utf8').trim().split('\n'), ['ping', 'scan']);
+  const processing = await invoke('match:batch-start', { fileIds: ids.slice(0, 50) });
+  await invoke('library:reset-for-import', { paths: [originals[0]] });
+  await waitFor('jobs:progress', (job) => job.id === processing.id && job.state === 'canceled');
+  assert.deepEqual(await invoke('library:list'), []);
+  const next = await invoke('library:scan', { paths: [originals[0]] });
+  const restarted = await invoke('match:batch-start', { fileIds: [next.records[0].fileId] });
+  await waitFor('jobs:progress', (job) => job.id === restarted.id && job.state === 'completed');
   child.stdin.end();
   assert.deepEqual(await closed, [0, null]);
 });

@@ -7,6 +7,7 @@ import hashlib
 import atexit
 import json
 import os
+import re
 import socket
 import shutil
 import signal
@@ -15,6 +16,7 @@ import subprocess
 import sys
 import tempfile
 import traceback
+import unicodedata
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -23,10 +25,10 @@ from typing import Any, Optional
 
 from metadata.formats import (
     MetadataError, SUPPORTED_EXTENSIONS, file_signature, read_metadata,
-    artwork_thumbnail, staged_artwork, write_metadata, validate_lrc,
+    artwork_thumbnail, staged_artwork, write_metadata, validate_lrc, text_list,
 )
 
-WORKER_VERSION = "1.2.0"
+WORKER_VERSION = "1.3.0"
 DB_PATH = os.environ.get("MUSIC_METADATA_DB")
 db: Optional[sqlite3.Connection] = None
 
@@ -177,7 +179,10 @@ def scan(payload: dict[str, Any]) -> dict[str, Any]:
             records.append(record)
         except Exception as exc:
             errors.append({"path": path, "error": error_object(exc)})
-        respond({"event": "scan-progress", "processed": index + 1, "total": len(files), "path": path})
+        progress = {"event": "scan-progress", "processed": index + 1, "total": len(files), "path": path}
+        if "scanId" in payload:
+            progress["scanId"] = payload["scanId"]
+        respond(progress)
     return {"records": records, "errors": errors, "discovered": len(files)}
 
 
@@ -263,18 +268,61 @@ def sanitize_filename(value: str) -> str:
     return cleaned[:240] or "Untitled"
 
 
-def render_template(template: str, metadata: dict[str, Any]) -> str:
+VIETNAMESE_MARKS = set("\u0300\u0301\u0302\u0303\u0309\u031b\u0323\u0306")
+
+
+def fold_vietnamese(value: str) -> str:
+    # Keep one character per NFC position so matches map back to the original spelling.
+    def base(char: str) -> str:
+        if char in "đĐ":
+            return "d"
+        lower = char.lower()
+        parts = unicodedata.normalize("NFD", lower)
+        if parts[0] in "aeiouy" and VIETNAMESE_MARKS.issuperset(parts[1:]):
+            return parts[0]
+        return lower if len(lower) == 1 else char
+
+    return "".join(base(char) for char in value)
+
+
+def restore_filename_accents(value: str, stem: str, folded_stem: str) -> str:
+    value = unicodedata.normalize("NFC", value)
+    if not value:
+        return value
+    pattern = r"(?<!\w)" + re.escape(fold_vietnamese(value)) + r"(?!\w)"
+    spellings = set()
+    for match in re.finditer(pattern, folded_stem):
+        original = stem[match.start():match.end()]
+        if any(not char.isascii() and char.lower() != source.lower()
+               for char, source in zip(value, original)):
+            continue
+        spellings.add("".join(source.upper() if char.isupper() else source.lower()
+                              for char, source in zip(value, original)))
+    return spellings.pop() if len(spellings) == 1 else value
+
+
+def render_template(template: str, metadata: dict[str, Any], original_stem: str = "",
+                    *, fallback_to_stem: bool = False) -> str:
     values = dict(metadata)
-    values["artist"] = ", ".join(values.get("artist") or [])
+    stem = unicodedata.normalize("NFC", original_stem)
+    artists = values.get("artist") or []
+    if not stem.isascii():
+        folded_stem = fold_vietnamese(stem)
+        values["title"] = restore_filename_accents(str(values.get("title") or ""), stem, folded_stem)
+        artists = [restore_filename_accents(artist, stem, folded_stem) for artist in artists]
+    values["artist"] = ", ".join(artists)
     values["albumArtist"] = ", ".join(values.get("albumArtist") or [])
     result = template
-    import re
-    for token in re.findall(r"\{([A-Za-z]+)(?::(\d+))?\}", template):
-        field, width = token
+    tokens = re.findall(r"\{([A-Za-z]+)(?::(\d+))?\}", template)
+    has_value = False
+    for field, width in tokens:
         value = str(values.get(field, "") or "")
+        has_value = has_value or bool(value.strip())
         if width and value.isdigit(): value = value.zfill(int(width))
         result = result.replace("{" + field + (":" + width if width else "") + "}", value)
     if "{" in result or "}" in result: raise MetadataError("INVALID_TEMPLATE", "Rename template contains an unknown token.")
+    if fallback_to_stem and tokens and not has_value and not result.strip(" -_–—.,()[]"):
+        return sanitize_filename(stem)
     return sanitize_filename(result)
 
 
@@ -283,7 +331,14 @@ def rename_preview(payload: dict[str, Any]) -> dict[str, Any]:
     items, destinations = [], set()
     for entry in payload.get("files", []):
         path = validate_regular_file(entry["path"])
-        new_name = render_template(template, entry.get("metadata") or {}) + Path(path).suffix
+        source = Path(path)
+        metadata = entry.get("metadata") or {}
+        if any(text.strip() for value in metadata.values() for text in text_list(value)):
+            name = render_template(template, metadata, source.stem,
+                                   fallback_to_stem=source.suffix.lower() == ".wav")
+            new_name = name + source.suffix
+        else:
+            new_name = source.name
         destination = os.path.join(os.path.dirname(path), new_name)
         destination_key = new_name.casefold()
         collision = destination_key in destinations

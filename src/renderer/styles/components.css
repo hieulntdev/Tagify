@@ -159,6 +159,10 @@ body.resizing-column, body.resizing-column * { cursor: col-resize !important; us
 .advanced-batch[open] > summary .ui-icon { transform: rotate(180deg); }
 .batch-field { display: grid; grid-template-columns: 70px 112px minmax(0, 1fr); gap: var(--space-2); align-items: center; }
 .batch-field label { display: block; }
+.batch-select { position: relative; display: flex; }
+.batch-select select { appearance: none; box-shadow: none; padding-right: 24px !important; }
+.batch-select [data-icon] { position: absolute; right: 6px; align-self: center; pointer-events: none; }
+.batch-select .ui-icon { width: 14px; height: 14px; }
 .batch-field input { height: var(--height-compact); padding-inline: var(--space-2); }
 .batch-artwork-row { display: flex; align-items: center; flex-wrap: wrap; gap: var(--space-2); min-height: var(--height-compact); }
 .batch-artwork-row > span:first-child { width: 54px; font-size: var(--font-size-caption); font-weight: 600; }
@@ -197,10 +201,11 @@ progress::-moz-progress-bar { background: var(--accent); border-radius: var(--ra
 .modal h2 { font-size: 17px; }
 .modal header p { margin: var(--space-1) 0 0; }
 .modal-actions { flex: none; justify-content: flex-end; flex-wrap: wrap; border-top: 1px solid var(--border-primary); padding: var(--space-2) var(--space-4); background: var(--bg-secondary); }
-.rename-content { display: grid; gap: var(--space-2); }
+.rename-content { display: grid; grid-template-rows: auto auto auto minmax(0, 1fr); gap: var(--space-2); }
 .rename-content > .button { justify-self: start; }
-.rename-table { border: 1px solid var(--border-primary); border-radius: var(--radius-control); overflow: hidden; }
-.rename-columns { display: grid; grid-template-columns: 1fr 22px 1fr; gap: var(--space-2); padding: 8px 12px; background: var(--bg-secondary); color: var(--text-muted); font-size: var(--font-size-caption); }
+.rename-table { display: flex; flex-direction: column; border: 1px solid var(--border-primary); border-radius: var(--radius-control); overflow: hidden; }
+.rename-list { min-height: 0; overflow-y: auto; scrollbar-gutter: stable; }
+.rename-columns { flex: none; scrollbar-gutter: stable; overflow: hidden; display: grid; grid-template-columns: 1fr 22px 1fr; gap: var(--space-2); padding: 8px 12px; background: var(--bg-secondary); color: var(--text-muted); font-size: var(--font-size-caption); }
 .rename-columns strong:last-child { grid-column: 3; }
 .rename-empty { padding: var(--space-3); }
 .dialog-output { overflow-wrap: anywhere; font-size: 12px; }

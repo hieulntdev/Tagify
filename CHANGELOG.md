@@ -1,5 +1,24 @@
 # Changelog
 
+## [Unreleased]
+
+## [1.3.0]
+
+### Added
+
+- Import files and Import folder now ask before replacing the current library and discarding unsaved changes. You can remember your choice and restore the prompt in Settings → Library.
+- Rename previews restore Vietnamese accents in titles and artist names when the source filename provides an unambiguous spelling.
+
+### Changed
+
+- Replacing the library stops active jobs and keeps the selected page size. Cancelling the import or closing the file picker preserves the current library and drafts.
+- Keep the original filename when all metadata is empty. For WAV files, use the original name when the template would produce only separators.
+- Use consistent dropdown arrows in Batch Edit and keep the column headers visible while scrolling through rename previews.
+
+### Fixed
+
+- Ignore late scan results, progress updates and metadata reads from the previous library after an import.
+
 ## [1.2.0]
 
 ### Added

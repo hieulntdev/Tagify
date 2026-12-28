@@ -37,6 +37,7 @@ Object.defineProperty(window, 'musicApp', { value: Object.freeze({
   library: Object.freeze({
     pickFiles: () => invoke('library:pick-files'),
     pickFolder: () => invoke('library:pick-folder'),
+    resetForImport: (paths) => invoke('library:reset-for-import', { paths }),
     scan: (request) => invoke('library:scan', request),
     list: () => invoke('library:list'),
     onRecordUpdated: (handler) => subscribe('library:record-updated', handler),

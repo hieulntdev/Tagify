@@ -104,6 +104,10 @@ class JobManager extends EventEmitter {
 
   cancelAll() {
     this.shuttingDown = true;
+    return this.cancelActive();
+  }
+
+  cancelActive() {
     let canceled = 0;
     for (const job of this.jobs.values()) {
       if (job.state === 'queued' || job.state === 'running') {
@@ -112,6 +116,13 @@ class JobManager extends EventEmitter {
       }
     }
     return canceled;
+  }
+
+  async resetForImport() {
+    this.cancelActive();
+    if (!await this.waitForIdle(30000)) return false;
+    this.jobs.clear();
+    return true;
   }
 
   hasActiveType(type) {

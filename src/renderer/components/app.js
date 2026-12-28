@@ -39,6 +39,8 @@ let matchStarting = false;
 let matchApplying = false;
 let autoMatchBatch = null;
 let controlsLocked = false;
+let importPending = false;
+let scanId = 0;
 let previewJobId = null;
 let previewItemStatuses = new Map();
 let lyricsReviewMode = false;
@@ -332,7 +334,10 @@ async function activateTrack(fileId) {
   if (changed) selectLyricsKind(state.settings.preferSyncedLyrics && currentLyrics.syncedLyrics ? 'synced' : 'plain');
   if (!metadataReads.has(existing) && !existing.artwork?.some((item) => item.previewDataUrl)) {
     metadataReads.add(existing);
-    const fresh = await guarded(async () => unwrap(await window.musicApp.metadata.get(fileId)), 'Reading full metadata…');
+    const fresh = await guarded(async () => {
+      const response = await window.musicApp.metadata.get(fileId);
+      if (getRecord(fileId) === existing) return unwrap(response);
+    }, 'Reading full metadata…');
     metadataReads.delete(existing);
     if (!fresh || getRecord(fileId) !== existing) return;
     replaceRecord(fresh, false, false);
@@ -606,11 +611,57 @@ function syncLyricsJob(job) {
   if (state.activeId && getRecord(state.activeId)) renderLyrics(getRecord(state.activeId));
 }
 
+async function confirmImport() {
+  const dialog = $('#importDialog');
+  dialog.returnValue = '';
+  $('#rememberImport').checked = false;
+  const closed = new Promise((resolve) => dialog.addEventListener('close', resolve, { once: true }));
+  dialog.showModal();
+  await closed;
+  return dialog.returnValue === 'import';
+}
+
 async function importSelection(type) {
-  if (controlsLocked) return;
+  if (importPending) return;
+  importPending = true;
+  const replace = controlsLocked || state.records.length > 0 || state.drafts.size > 0 || state.artworkOperations.size > 0
+    || Boolean(state.batchArtworkOperation) || activeJobs.size > 0 || jobStarts.size > 0 || state.isSaving || lyricsRequests.size > 0;
+  const ask = replace && state.settings.confirmImport !== false;
+  let paths;
+  try {
+    if (ask && !await confirmImport()) return;
+    const result = await guarded(async () => {
+      const library = window.musicApp.library;
+      return unwrap(await (type === 'files' ? library.pickFiles() : library.pickFolder()));
+    });
+    if (!result || result.canceled || !result.paths?.length) return;
+    paths = result.paths;
+    if (replace) {
+      $('#appShell').inert = true;
+      $('#currentOperation').hidden = false;
+      $('#currentOperation').textContent = 'Stopping current tasks…';
+      const reset = await guarded(async () => unwrap(await window.musicApp.library.resetForImport(paths)));
+      if (!reset?.cleared) {
+        if (activeJobs.size) renderJob(state.currentJob);
+        else $('#currentOperation').hidden = !controlsLocked;
+        return;
+      }
+      scanId++;
+      clearSessionDisplay(true);
+      if (ask && $('#rememberImport').checked) {
+        const settings = await guarded(async () => unwrap(await window.musicApp.settings.set({ confirmImport: false })));
+        if (settings) state.settings.confirmImport = settings.confirmImport;
+      }
+    }
+  } finally {
+    $('#appShell').inert = false;
+    importPending = false;
+  }
+  await scanLibrary(paths, scanId);
+}
+
+async function scanLibrary(paths, currentScan) {
   setLocked(true);
-  const result = await guarded(async () => unwrap(await (type === 'files' ? window.musicApp.library.pickFiles() : window.musicApp.library.pickFolder())));
-  if (!result || result.canceled) { setLocked(false); return; }
   showActivityJobs();
   if (!activeJobs.size) {
     $('#jobTitle').textContent = 'Scanning library…';
@@ -618,7 +669,11 @@ async function importSelection(type) {
     $('#jobProgressText').textContent = 'Preparing scan…';
     $('#jobCurrent').textContent = '';
   }
-  const scan = await guarded(async () => unwrap(await window.musicApp.library.scan({ paths: result.paths, recursive: state.settings.recursiveImport })), `Scanning ${result.paths.length} selected location(s)…`);
+  const scan = await guarded(async () => {
+    const response = await window.musicApp.library.scan({ paths, recursive: state.settings.recursiveImport, scanId: currentScan });
+    if (currentScan === scanId) return unwrap(response);
+  }, `Scanning ${paths.length} selected location(s)…`);
+  if (currentScan !== scanId) return;
   setLocked(false);
   if (!activeJobs.size) {
     $('#jobTitle').textContent = scan && (scan.records.length || !scan.errors.length) ? 'Scan complete' : 'Scan failed';
@@ -628,7 +683,7 @@ async function importSelection(type) {
   }
   if (!scan) return;
   for (const record of scan.records) replaceRecord(record, false);
-  state.sort = { ...DEFAULT_SORT }; state.currentPage = 1; state.pageSize = DEFAULT_PAGE_SIZE;
+  state.sort = { ...DEFAULT_SORT }; state.currentPage = 1;
   renderSortHeaders();
   for (const error of scan.errors) issue(`${error.path}: ${error.error.message}`, error.error.code);
   log(`Scan complete: ${scan.records.length} read, ${scan.errors.length} failed.`, scan.errors.length ? 'error' : '');
@@ -641,8 +696,6 @@ async function importSelection(type) {
 
 function setLocked(locked) {
   controlsLocked = locked;
-  $('#importFilesButton').disabled = locked;
-  $('#importFolderButton').disabled = locked;
   $('#tableViewport').setAttribute('aria-busy', String(locked));
   if (!activeJobs.size) {
     $('#currentOperation').hidden = !locked;
@@ -877,6 +930,7 @@ async function startJob(request, message) {
   jobStarts.add(updates);
   try {
     const job = await guarded(async () => unwrap(await request()), message);
+    if (!jobStarts.has(updates)) return { job: null };
     return { job, progress: updates.get(job?.id) };
   } finally {
     jobStarts.delete(updates);
@@ -945,7 +999,7 @@ function updateJob(job) {
       toast(message, incomplete ? 'error' : 'success');
     }
   }
-  if (matching && ['completed', 'canceled'].includes(job.state) && queuedLyricsIds.size) {
+  if (matching && ['completed', 'canceled'].includes(job.state) && queuedLyricsIds.size && !$('#appShell').inert) {
     const ids = [...queuedLyricsIds].filter((fileId) => getRecord(fileId)); queuedLyricsIds.clear();
     queueMicrotask(() => startLyricsBatch(ids));
   }
@@ -1302,9 +1356,10 @@ async function applySelection(fileId, selection) {
     const cover = await guarded(async () => unwrap(await window.musicApp.match.coverUrl(selection.candidate.releaseId)));
     if (cover?.url) {
       const staged = await guarded(async () => unwrap(await window.musicApp.artwork.stageRemote(cover.url)), 'Downloading reviewed Cover Art Archive suggestion…');
-      if (staged && getRecord(fileId)) setDraftArtwork(fileId, { mode: 'replace', ...staged });
+      if (staged && state.matchReview === review && getRecord(fileId)) setDraftArtwork(fileId, { mode: 'replace', ...staged });
     }
   }
+  if (state.matchReview !== review) return false;
   const reviewed = await guarded(async () => unwrap(await window.musicApp.metadata.markReviewed(fileId)));
   if (!reviewed || state.matchReview !== review || !getRecord(fileId)) return false;
   if (getRecord(fileId).status?.reviewStatus !== 'reviewed') {
@@ -1357,6 +1412,7 @@ async function applyReviewedMatches() {
       if (state.matchReview !== review) break;
       if (await applySelection(fileId, selection)) { applied += 1; reviewedIds.push(fileId); }
     }
+    if (state.matchReview !== review) return;
     if (state.activeId && getRecord(state.activeId)) fillEditor(getRecord(state.activeId));
     toast(`Applied ${applied} reviewed match(es) to drafts. Preview & Save remains required.`, applied ? 'success' : 'error');
     if (reviewedIds.length && state.settings.enableLyricsLookup) await startLyricsBatch(reviewedIds);
@@ -1367,6 +1423,7 @@ async function applyReviewedMatches() {
 }
 
 async function fingerprintMatch() {
+  const review = state.matchReview;
   const fileId = state.matchReview?.activeFileId || state.activeId;
   if (!fileId) return;
   const button = $('#fingerprintMatch');
@@ -1378,7 +1435,7 @@ async function fingerprintMatch() {
   $('#candidateList').replaceChildren(loading);
   try {
     const result = await guarded(async () => unwrap(await window.musicApp.match.fingerprint(fileId)), 'Generating Chromaprint fingerprint…');
-    if (!result) return;
+    if (!result || state.matchReview !== review) return;
     const candidates = result.candidates || [];
     if (state.matchReview) {
       const existing = state.matchReview.results.get(fileId) || { fileId, candidates: [], providerErrors: [] };
@@ -1506,11 +1563,23 @@ function resetTransientControls() {
   table.viewport.scrollTo(0, 0);
 }
 
-function clearSessionDisplay() {
-  for (const record of state.records) state.hiddenRecordIds.add(record.fileId);
+function clearSessionDisplay(forImport = false) {
+  if (forImport) {
+    state.hiddenRecordIds.clear();
+    state.currentJob = null;
+    jobStarts.clear();
+    activeJobs.clear();
+    cancellingJobs.clear();
+    autoMatchBatch = null;
+    state.isSaving = false;
+    table.resetSelectionAnchor();
+  } else {
+    for (const record of state.records) state.hiddenRecordIds.add(record.fileId);
+  }
   state.records = []; state.selectedIds.clear(); state.activeId = null; state.drafts.clear(); state.artworkOperations.clear(); state.lyricsById.clear();
   state.batchArtworkOperation = null; state.search = ''; state.listFilter = ''; state.statusFilter = 'all'; state.sort = { ...DEFAULT_SORT };
-  state.currentPage = 1; state.pageSize = DEFAULT_PAGE_SIZE;
+  state.currentPage = 1;
+  if (!forImport) state.pageSize = DEFAULT_PAGE_SIZE;
   state.issues = []; state.currentPreview = null; state.selectedCandidate = null;
   state.matchReview = null;
   state.allTracksMode = 'incomplete';
@@ -1525,7 +1594,7 @@ function clearSessionDisplay() {
   if (state.currentJob) renderJob(state.currentJob);
   else resetJobDisplay();
   clearLogDisplay(); renderIssues(); renderSortHeaders(); renderSummary();
-  toast('Current session display cleared. Files and saved metadata were not changed.');
+  if (!forImport) toast('Current session display cleared. Files and saved metadata were not changed.');
 }
 
 function requestSessionClear() {
@@ -1748,6 +1817,7 @@ function bindEvents() {
   for (const tab of $$('[data-settings-tab]')) tab.addEventListener('click', () => selectSettingsPage(tab.dataset.settingsTab));
   $('#settingsButton').addEventListener('click', () => {
     selectSettingsPage('library');
+    $('#confirmImportSetting').checked = state.settings.confirmImport !== false;
     $('#recursiveSetting').checked = state.settings.recursiveImport; $('#acoustIdKey').value = ''; $('#discogsToken').value = ''; $('#fpcalcPath').value = state.settings.fpcalcPath || '';
     for (const name of ['enableLyricsLookup', 'preferSyncedLyrics', 'preserveExistingLyrics', 'exportLrcSidecar', 'requireLyricsReview']) $(`#${name}`).checked = state.settings[name] !== false;
     $('#settingsDialog').showModal();
@@ -1877,7 +1947,11 @@ function bindEvents() {
 async function saveSettings() {
   const form = $('#settingsDialog form');
   if ($('#saveSettings').disabled) return;
-  const patch = { recursiveImport: $('#recursiveSetting').checked, fpcalcPath: $('#fpcalcPath').value };
+  const patch = {
+    recursiveImport: $('#recursiveSetting').checked,
+    confirmImport: $('#confirmImportSetting').checked,
+    fpcalcPath: $('#fpcalcPath').value
+  };
   for (const name of ['enableLyricsLookup', 'preferSyncedLyrics', 'preserveExistingLyrics', 'exportLrcSidecar', 'requireLyricsReview']) patch[name] = $(`#${name}`).checked;
   if ($('#acoustIdKey').value) patch.acoustIdApiKey = $('#acoustIdKey').value;
   if ($('#discogsToken').value) patch.discogsToken = $('#discogsToken').value;
@@ -1923,7 +1997,13 @@ async function initialize() {
     if (state.activeId === record.fileId && getRecord(record.fileId)) fillEditor(record);
   });
   window.musicApp.library.onRefresh(reloadLibrary);
-  window.musicApp.events.onWorkerEvent((event) => { if (event.event === 'scan-progress' && controlsLocked && !activeJobs.size) { $('#jobTitle').textContent = 'Scanning library…'; $('#jobProgress').value = event.total ? event.processed / event.total * 100 : 0; $('#jobProgressText').textContent = `${event.processed} / ${event.total} tracks`; $('#jobCurrent').textContent = event.path; } });
+  window.musicApp.events.onWorkerEvent((event) => {
+    if (event.event !== 'scan-progress' || event.scanId !== scanId || !controlsLocked || activeJobs.size) return;
+    $('#jobTitle').textContent = 'Scanning library…';
+    $('#jobProgress').value = event.total ? event.processed / event.total * 100 : 0;
+    $('#jobProgressText').textContent = `${event.processed} / ${event.total} tracks`;
+    $('#jobCurrent').textContent = event.path;
+  });
   window.musicApp.events.onDiagnostic((entry) => { if (entry.message) log(entry.message); });
 }
 

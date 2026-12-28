@@ -224,11 +224,33 @@ async function runLayoutSmokeTest({ evaluate, resize, capture }) {
       modal: batchDialog.matches(':modal') && !document.getElementById('editorPanel').contains(batchDialog),
       fitsViewport: batchBox.left >= 0 && batchBox.right <= innerWidth && batchBox.top >= 0 && batchBox.bottom <= innerHeight,
       oneTrackScopePreserved,
+      flatSelects: [...batchDialog.querySelectorAll('select')].every(select =>
+        getComputedStyle(select).appearance === 'none' && getComputedStyle(select).boxShadow === 'none'),
       existingBatchControlsConnected: !batchValue.disabled
     };
     batchDialog.close();
     batchButton.click();
     batchModal.controlsSurviveClose = batchValue.value === 'Staged batch artist';
+    document.getElementById('renameButton').click();
+    const renameDialog = document.getElementById('renameDialog');
+    const renameList = document.getElementById('renameList');
+    const columns = renameDialog.querySelector('.rename-columns');
+    const empty = renameList.firstElementChild;
+    renameList.replaceChildren();
+    for (let index = 0; index < 100; index++) {
+      const row = document.createElement('div');
+      row.className = 'rename-row';
+      row.textContent = 'Anh Chẳng Sao Mà - Khang Viet.flac';
+      renameList.append(row);
+    }
+    const columnsTop = columns.getBoundingClientRect().top;
+    renameList.scrollTop = renameList.scrollHeight;
+    batchModal.renameScroll = renameList.scrollTop > 0
+      && renameList.lastElementChild.getBoundingClientRect().bottom <= renameList.getBoundingClientRect().bottom + 1
+      && columns.getBoundingClientRect().top === columnsTop
+      && renameDialog.querySelector('.modal-actions').getBoundingClientRect().bottom <= innerHeight;
+    renameList.replaceChildren(empty);
+    renameDialog.close();
     batchDialog.close();
     state.records.pop();
     state.selectedIds.delete(secondRecord.fileId);
@@ -504,6 +526,18 @@ async function runLayoutSmokeTest({ evaluate, resize, capture }) {
     };
     matchDialog.close();
 
+    const importDialog = document.getElementById('importDialog');
+    const rememberImport = document.getElementById('rememberImport');
+    document.getElementById('importFilesButton').click();
+    const filesPrompt = importDialog.open && !rememberImport.checked;
+    rememberImport.checked = true;
+    importDialog.querySelector('[value="cancel"]').click();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    document.getElementById('importFolderButton').click();
+    const folderPrompt = importDialog.open && !rememberImport.checked;
+    importDialog.close();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    const importCancelKeepsDrafts = state.drafts.size > 0 && state.settings.confirmImport === true;
     document.getElementById('clearButton').click();
     const clearDialog = document.getElementById('clearSessionDialog');
     const promptsForDrafts = clearDialog.open;
@@ -514,6 +548,9 @@ async function runLayoutSmokeTest({ evaluate, resize, capture }) {
     clearDialog.querySelector('[value="clear"]').click();
     await new Promise((resolve) => setTimeout(resolve, 0));
     const clear = {
+      filesPrompt,
+      folderPrompt,
+      importCancelKeepsDrafts,
       promptsForDrafts,
       cancelKeepsDrafts,
       recordsEmpty: state.records.length === 0 && !document.querySelector('.table-row'),

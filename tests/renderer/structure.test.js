@@ -76,7 +76,7 @@ test('grid overflow, expanded activity, theme glyphs, and session clear have reg
   assert.match(html, /class="theme-icon moon-icon"/);
   assert.match(html, /class="theme-icon sun-icon"/);
   assert.match(components, /data-theme="dark"[^}]*\.sun-icon/);
-  assert.match(app, /function clearSessionDisplay\(\)/);
+  assert.match(app, /function clearSessionDisplay\(forImport = false\)/);
   assert.match(app, /state\.hiddenRecordIds\.add/);
 });
 

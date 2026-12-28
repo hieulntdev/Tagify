@@ -57,6 +57,47 @@ class WorkerTests(unittest.TestCase):
             else:
                 self.assertEqual(response["error"]["code"], "DEPENDENCY_MISSING")
 
+    def test_rename_preview_restores_vietnamese_accents_from_original_filename(self):
+        cases = [
+            ("Anh Cha\u0306\u0309ng Sao Mà - Khang Viet", "Anh Chang Sao Ma", "Khang Viet",
+             "Anh Chẳng Sao Mà - Khang Viet"),
+            ("Đặng Thái - Mùa Hè", "Mùa He", "Dang Thai", "Mùa Hè - Đặng Thái"),
+            ("Mà - Mã", "Ma", "Mã", "Ma - Mã"),
+            ("Mà - Đạt", "Má", "Dat", "Má - Đạt"),
+            ("Màu - Đạt", "Ma", "Other", "Ma - Other"),
+        ]
+        with tempfile.TemporaryDirectory() as folder:
+            files = []
+            for index, (stem, title, artist, _) in enumerate(cases):
+                source = Path(folder) / f"{stem}.flac"
+                source.touch()
+                files.append({"fileId": str(index), "path": str(source),
+                              "metadata": {"title": title, "artist": [artist]}})
+            response = self.request("rename_preview", {"template": "{title} - {artist}", "files": files})
+            self.assertTrue(response["ok"], response)
+            self.assertEqual([Path(item["to"]).name for item in response["result"]["items"]],
+                             [f"{expected}.flac" for *_, expected in cases])
+
+    def test_rename_preview_preserves_exact_names_only_for_empty_metadata(self):
+        cases = [
+            ("01 Mo\u031b (feat. Ha\u0323\u0302u Vi).WAV", {}, None),
+            ("02 [Live].FLAC", {"title": "", "artist": [], "album": None}, None),
+            ("03 {Demo}.mp3", {"title": "  ", "artist": ["", "  "]}, None),
+            ("04.m4a", {"title": "Mùa Hè"}, "Copy - Mùa Hè.m4a"),
+            ("05.ogg", {"album": "Album"}, "Copy - Album.ogg"),
+        ]
+        with tempfile.TemporaryDirectory() as folder:
+            files = []
+            for index, (name, metadata, _) in enumerate(cases):
+                source = Path(folder) / name
+                source.touch()
+                files.append({"fileId": str(index), "path": str(source), "metadata": metadata})
+            response = self.request("rename_preview", {"template": "Copy - {title}{album}", "files": files})
+            self.assertTrue(response["ok"], response)
+            self.assertFalse(response["result"]["blocked"])
+            for item, (_, _, expected) in zip(response["result"]["items"], cases, strict=True):
+                self.assertEqual(Path(item["to"]).name, expected or Path(item["from"]).name)
+
     def test_rename_apply_creates_verified_output_copy_and_keeps_source(self):
         with tempfile.TemporaryDirectory() as folder:
             source_folder = Path(folder) / "source"; source_folder.mkdir()

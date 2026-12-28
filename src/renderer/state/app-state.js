@@ -22,7 +22,7 @@ export const state = {
   currentPage: 1,
   pageSize: DEFAULT_PAGE_SIZE,
   settings: {
-    theme: 'dark', recursiveImport: true, fpcalcPath: '', enableLyricsLookup: true,
+    theme: 'dark', recursiveImport: true, confirmImport: true, fpcalcPath: '', enableLyricsLookup: true,
     preferSyncedLyrics: true, preserveExistingLyrics: true, exportLrcSidecar: false, requireLyricsReview: true
   },
   outputFolder: '',

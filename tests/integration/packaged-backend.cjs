@@ -98,6 +98,7 @@ test('packaged sidecars preserve the metadata workflow and source audio', { time
   const status = await success(backend, 'app:status');
   assert.ok(status.worker.ready || status.worker.starting, status.worker.message);
   assert.equal(status.settings.theme, 'dark');
+  assert.equal(status.settings.confirmImport, true);
   assert.equal(status.outputFolder, '');
   assert.equal((await backend.request('not:an-api')).error.code, 'UNAUTHORIZED');
   assert.equal((await backend.request('library:scan', { paths: [input] })).error.code, 'INVALID_PATH');
@@ -110,6 +111,37 @@ test('packaged sidecars preserve the metadata workflow and source audio', { time
   const records = scan.records.sort((a, b) => a.absolutePath.localeCompare(b.absolutePath));
   assert.equal(records[0].metadata.title, 'Nhạc thử');
   await success(backend, 'output:pick-folder');
+
+  const wavNames = ['01 Mo\u031b (feat. Ha\u0323\u0302u Vi).wav', '02 Mưa.wav'];
+  const wavPaths = wavNames.map((name) => path.join(source, name));
+  ffmpeg('-f', 'lavfi', '-i', 'anullsrc', '-t', '0.1', wavPaths[0]);
+  fs.copyFileSync(wavPaths[0], wavPaths[1]);
+  const wavDigest = sha256(wavPaths[0]);
+  const wavScan = await success(backend, 'library:scan', { paths: wavPaths });
+  const fileIds = wavScan.records.map((record) => record.fileId);
+  assert.equal(fileIds.length, 2);
+  const duplicate = await success(backend, 'rename:preview', {
+    fileIds: records.map((record) => record.fileId), template: 'Same name'
+  });
+  assert.equal(duplicate.blocked, true);
+  assert.ok(duplicate.entries.every((item) => item.outputConflict === 'DUPLICATE_OUTPUT'));
+  let rename;
+  for (const template of ['Same name', 'Copy - {title}', '{trackNumber:02} - {artist} - {title}', '{title} - {artist}']) {
+    rename = await success(backend, 'rename:preview', { fileIds, template });
+    assert.equal(rename.blocked, false, JSON.stringify(rename.entries.map((item) => path.basename(item.to))));
+    for (const item of rename.entries) {
+      assert.equal(path.basename(item.to), path.basename(item.from));
+    }
+  }
+  await success(backend, 'rename:apply', { previewId: rename.previewId });
+  for (const item of rename.entries) {
+    assert.equal(sha256(item.from), wavDigest);
+    assert.equal(sha256(item.to), wavDigest);
+  }
+  const repeated = await success(backend, 'rename:preview', { fileIds, template: '{title} - {artist}' });
+  assert.equal(repeated.blocked, true);
+  assert.ok(repeated.entries.every((item) => item.outputConflict === 'OUTPUT_EXISTS'));
+
   const settings = await success(backend, 'settings:set', { theme: 'dark', exportLrcSidecar: true, discogsToken: 'sample-credential' });
   assert.equal(settings.discogsToken, '••••••••');
   assert.equal((await backend.request('settings:set', { fpcalcPath: 'unconfirmed' })).error.code, 'FPCALC_NOT_CONFIRMED');
@@ -137,6 +169,15 @@ test('packaged sidecars preserve the metadata workflow and source audio', { time
     await new Promise((resolve) => setTimeout(resolve, 25));
   }
   assert.ok(backend.received.some(({ channel, payload }) => channel === 'jobs:progress' && payload.id === job.id && payload.saved === 1));
+  await success(backend, 'settings:set', { confirmImport: false });
+  assert.equal((await backend.request('library:reset-for-import', { paths: [output] })).error.code, 'INVALID_PATH');
+  assert.ok((await success(backend, 'library:list')).length > 1);
+  await success(backend, 'library:reset-for-import', { paths: [second] });
+  assert.deepEqual(await success(backend, 'library:list'), []);
+  const replacement = await success(backend, 'library:scan', { paths: [second], scanId: 2 });
+  assert.equal(replacement.records.length, 1);
+  assert.deepEqual(await success(backend, 'library:list'), replacement.records);
+  assert.ok(backend.received.some(({ channel, payload }) => channel === 'worker:event' && payload.scanId === 2));
   assert.deepEqual([sha256(input), sha256(second)], originalDigests);
   await backend.stop();
 
@@ -144,6 +185,7 @@ test('packaged sidecars preserve the metadata workflow and source audio', { time
   context.after(() => restarted.child.kill());
   const reloaded = await success(restarted, 'app:status');
   assert.equal(reloaded.settings.theme, 'dark');
+  assert.equal(reloaded.settings.confirmImport, false);
   assert.equal(reloaded.outputFolder, '');
   await restarted.stop();
 });

@@ -211,7 +211,7 @@
       <div class="footer-group">
         <span id="workspaceStatus" role="status"><span>Starting metadata worker…</span></span>
         <span class="footer-detail" id="currentOperation" hidden></span>
-        <span class="footer-detail" id="appVersion">v1.2.0</span>
+        <span class="footer-detail" id="appVersion">v1.3.0</span>
       </div>
       <div class="footer-group">
         <span class="output-folder-error" id="outputFolderError" hidden>Choose an output folder before saving.</span>
@@ -269,6 +269,20 @@
 
   <div class="toast-region" id="toastRegion" aria-live="polite"></div>
 
+  <dialog id="importDialog" class="modal" aria-labelledby="importTitle" aria-describedby="importMessage">
+    <form method="dialog">
+      <header><h2 id="importTitle">Replace the current library?</h2></header>
+      <div class="modal-body">
+        <p id="importMessage">Importing new tracks will clear the current library, discard all unsaved changes and stop ongoing tasks.</p>
+        <label class="checkbox-row"><input type="checkbox" id="rememberImport">Remember my choice and don’t ask again</label>
+      </div>
+      <div class="modal-actions">
+        <button class="button secondary" value="cancel" autofocus>Cancel import</button>
+        <button class="button destructive" value="import">OK, continue import</button>
+      </div>
+    </form>
+  </dialog>
+
   <dialog id="clearSessionDialog" class="modal" aria-labelledby="clearSessionTitle" aria-describedby="clearSessionMessage">
     <form method="dialog">
       <header><h2 id="clearSessionTitle">Clear the current session?</h2></header>
@@ -299,10 +313,10 @@
         <button class="icon-button" value="cancel" aria-label="Close Batch Edit"><span data-icon="close" aria-hidden="true"></span></button>
       </header>
       <div class="modal-body batch-content">
-              <div class="batch-field"><label for="batchArtistMode">Artist</label><select id="batchArtistMode"><option value="KEEP">Keep</option><option value="REPLACE">Replace</option><option value="CLEAR">Clear</option></select><input id="batchArtistValue" aria-label="Replacement artist" disabled></div>
-              <div class="batch-field"><label for="batchAlbumMode">Album</label><select id="batchAlbumMode"><option value="KEEP">Keep</option><option value="REPLACE">Replace</option><option value="CLEAR">Clear</option></select><input id="batchAlbumValue" aria-label="Replacement album" disabled></div>
-              <div class="batch-field"><label for="batchGenreMode">Genre</label><select id="batchGenreMode"><option value="KEEP">Keep</option><option value="REPLACE">Replace</option><option value="CLEAR">Clear</option></select><input id="batchGenreValue" aria-label="Replacement genre" disabled></div>
-              <div class="batch-field"><label for="batchDateMode">Date</label><select id="batchDateMode"><option value="KEEP">Keep</option><option value="REPLACE">Replace</option><option value="CLEAR">Clear</option></select><input id="batchDateValue" aria-label="Replacement date" disabled></div>
+              <div class="batch-field"><label for="batchArtistMode">Artist</label><span class="batch-select"><select id="batchArtistMode"><option value="KEEP">Keep</option><option value="REPLACE">Replace</option><option value="CLEAR">Clear</option></select><span data-icon="down" aria-hidden="true"></span></span><input id="batchArtistValue" aria-label="Replacement artist" disabled></div>
+              <div class="batch-field"><label for="batchAlbumMode">Album</label><span class="batch-select"><select id="batchAlbumMode"><option value="KEEP">Keep</option><option value="REPLACE">Replace</option><option value="CLEAR">Clear</option></select><span data-icon="down" aria-hidden="true"></span></span><input id="batchAlbumValue" aria-label="Replacement album" disabled></div>
+              <div class="batch-field"><label for="batchGenreMode">Genre</label><span class="batch-select"><select id="batchGenreMode"><option value="KEEP">Keep</option><option value="REPLACE">Replace</option><option value="CLEAR">Clear</option></select><span data-icon="down" aria-hidden="true"></span></span><input id="batchGenreValue" aria-label="Replacement genre" disabled></div>
+              <div class="batch-field"><label for="batchDateMode">Date</label><span class="batch-select"><select id="batchDateMode"><option value="KEEP">Keep</option><option value="REPLACE">Replace</option><option value="CLEAR">Clear</option></select><span data-icon="down" aria-hidden="true"></span></span><input id="batchDateValue" aria-label="Replacement date" disabled></div>
               <div class="batch-artwork-row"><span>Artwork</span><button class="button micro" id="batchArtworkReplace" type="button"><span data-icon="artwork" aria-hidden="true"></span>Replace…</button><button class="button micro" id="batchArtworkRemove" type="button"><span data-icon="trash" aria-hidden="true"></span>Remove</button><span class="muted" id="batchArtworkStatus">KEEP (no change)</span></div>
               <details class="advanced-batch"><summary>Cleanup, Find &amp; Replace and Numbering<span data-icon="down" aria-hidden="true"></span></summary><label class="checkbox-row"><input id="cleanupStrings" type="checkbox">Trim and collapse whitespace</label><div class="form-grid two-column"><label>Find<input id="findText"></label><label>Replace<input id="replaceText"></label></div><div class="inline-row"><label class="checkbox-row"><input id="sequentialTracks" type="checkbox">Sequential tracks</label><label>Start<input id="startTrack" class="compact-number" type="number" min="1" value="1"></label></div></details>
       </div>
@@ -333,6 +347,7 @@
         <section class="settings-group" data-settings-page="library" aria-labelledby="librarySettingsHeading">
           <h3 id="librarySettingsHeading">Import</h3>
           <label class="checkbox-row"><input id="recursiveSetting" type="checkbox" autofocus>Scan imported folders recursively</label>
+          <label class="checkbox-row"><input id="confirmImportSetting" type="checkbox">Ask before replacing the current library</label>
           <h3 class="settings-output-heading">Output folder</h3>
           <button class="button ghost dialog-output-button" type="button" data-output-picker><span data-icon="folder" aria-hidden="true"></span><span class="folder-path">Choose output folder</span></button>
         </section>
