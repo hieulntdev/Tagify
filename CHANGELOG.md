@@ -2,6 +2,26 @@
 
 ## [Unreleased]
 
+## [1.4.0]
+
+### Added
+
+- Open About and offline Help from Commands or Settings. About includes the freeware license, copyright notice, release history and a link to the project repository.
+- Review local diagnostics, copy a summary and open the application data directory from Settings → Application.
+- Clear thumbnails, cached searches and scan records while keeping the current library, drafts and audit history.
+- Restore default preferences while keeping provider credentials and the configured fpcalc path.
+- Follow the system appearance and restore window size and position on restart.
+
+### Changed
+
+- Choose whether to save or discard pending edits when quitting. Tagify waits for active writes before closing.
+- Confirm before replacing or removing staged artwork, restoring embedded lyrics or clearing the activity log.
+
+### Fixed
+
+- Preserve settings and credentials after read or write failures. Validate complete settings changes before replacing the file.
+- Use the running application version in the footer and provider User-Agent headers.
+
 ## [1.3.0]
 
 ### Added

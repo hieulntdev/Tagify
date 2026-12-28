@@ -14,6 +14,7 @@ class PythonBridge extends EventEmitter {
     this.databasePath = databasePath;
     this.timeout = timeout;
     this.pending = new Map();
+    this.unfinishedWrites = new Set();
     this.sequence = 0;
     this.process = null;
     this.ready = false;
@@ -66,6 +67,7 @@ class PythonBridge extends EventEmitter {
     this.process.once('exit', (code, signal) => {
       this.ready = false;
       this.process = null;
+      this.unfinishedWrites.clear();
       if (!this.stopping) this.failAll('WORKER_UNAVAILABLE', `Metadata worker stopped (${signal || code}).`);
     });
 
@@ -89,6 +91,7 @@ class PythonBridge extends EventEmitter {
       this.emit('event', message);
       return;
     }
+    this.unfinishedWrites.delete(message.requestId);
     const pending = this.pending.get(message.requestId);
     if (!pending) return;
     clearTimeout(pending.timer);
@@ -105,6 +108,8 @@ class PythonBridge extends EventEmitter {
     return new Promise((resolve, reject) => {
       const timer = setTimeout(() => {
         this.pending.delete(requestId);
+        // A timed-out request can still be writing on the serial worker.
+        if (['save_metadata', 'rename_apply', 'clear_cache'].includes(action)) this.unfinishedWrites.add(requestId);
         reject(Object.assign(new Error(`Worker request timed out: ${action}`), { code: 'WORKER_TIMEOUT' }));
       }, timeout);
       this.pending.set(requestId, { resolve, reject, timer });

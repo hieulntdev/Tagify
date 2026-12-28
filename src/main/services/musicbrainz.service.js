@@ -1,5 +1,7 @@
 'use strict';
 
+const { userAgent: appUserAgent } = require('../application');
+
 const { setTimeout: delay } = require('node:timers/promises');
 
 function normalized(value) {
@@ -55,7 +57,7 @@ class MusicBrainzService {
     this.lastRequest = 0;
     this.cache = new Map();
     this.requestQueue = Promise.resolve();
-    this.userAgent = 'Tagify/1.0 (local desktop metadata utility)';
+    this.userAgent = `${appUserAgent} (local desktop metadata utility)`;
   }
 
   request(url, options = {}) {

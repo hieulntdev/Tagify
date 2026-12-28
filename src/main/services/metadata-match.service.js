@@ -1,5 +1,7 @@
 'use strict';
 
+const { userAgent: appUserAgent } = require('../application');
+
 const { setTimeout: delay } = require('node:timers/promises');
 const { similarity } = require('./musicbrainz.service');
 const { parseFilename } = require('./filename-query');
@@ -236,7 +238,7 @@ class DiscogsProvider extends HttpMetadataProvider {
     if (metadata.album) parameters.set('release_title', metadata.album);
     if (![...parameters.keys()].some((key) => !['type', 'per_page'].includes(key))) return [];
     const data = await this.requestJson(`https://api.discogs.com/database/search?${parameters}`, {
-      ...context, headers: { Authorization: `Discogs token=${token}`, 'User-Agent': 'Tagify/1.0' }
+      ...context, headers: { Authorization: `Discogs token=${token}`, 'User-Agent': appUserAgent }
     });
     return (Array.isArray(data?.results) ? data.results : []).map((item) => {
       const text = cleanString(item.title) || '';

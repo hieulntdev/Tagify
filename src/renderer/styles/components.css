@@ -358,3 +358,8 @@ input::placeholder, textarea::placeholder { color: var(--text-faint); opacity: 1
   *, *::before, *::after { animation: none !important; transition: none !important; scroll-behavior: auto !important; }
   .button:active:not(:disabled), .icon-button:active:not(:disabled) { transform: none; }
 }
+
+#infoContent, #aboutDialog .modal-body { overflow-wrap: anywhere; }
+#infoContent h3, #aboutDialog p { margin: var(--space-3) 0; }
+#infoContent p { margin: var(--space-2) 0; white-space: pre-wrap; }
+#infoContent h3:first-child { margin-top: 0; }

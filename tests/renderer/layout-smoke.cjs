@@ -109,15 +109,19 @@ async function runLayoutSmokeTest({ evaluate, resize, capture }) {
     const root = document.documentElement;
     const themeButton = document.getElementById('themeButton');
     const originalTheme = root.dataset.theme;
+    const toggleTheme = async () => {
+      themeButton.click();
+      for (let attempt = 0; themeButton.disabled && attempt < 100; attempt++) await new Promise(resolve => setTimeout(resolve, 10));
+    };
     const glyphMatches = (theme) => {
       const sunVisible = getComputedStyle(document.querySelector('.sun-icon')).display !== 'none';
       const moonVisible = getComputedStyle(document.querySelector('.moon-icon')).display !== 'none';
       return theme === 'dark' ? sunVisible && !moonVisible : moonVisible && !sunVisible;
     };
-    themeButton.click();
+    await toggleTheme();
     await new Promise((resolve) => setTimeout(resolve, 20));
     const switchedTheme = root.dataset.theme !== originalTheme && glyphMatches(root.dataset.theme);
-    themeButton.click();
+    await toggleTheme();
     await new Promise((resolve) => setTimeout(resolve, 20));
     const restoredTheme = root.dataset.theme === originalTheme && glyphMatches(originalTheme);
 
@@ -340,9 +344,9 @@ async function runLayoutSmokeTest({ evaluate, resize, capture }) {
     };
     const matchMenuFirstTheme = verifyMatchMenu();
     const firstMatchMenuColor = getComputedStyle(matchMenu).backgroundColor;
-    themeButton.click();
+    await toggleTheme();
     const matchMenuSecondTheme = verifyMatchMenu() && getComputedStyle(matchMenu).backgroundColor !== firstMatchMenuColor;
-    themeButton.click();
+    await toggleTheme();
     matchButton.click();
     manualMatch.click();
     await new Promise((resolve) => setTimeout(resolve, 0));
@@ -397,10 +401,10 @@ async function runLayoutSmokeTest({ evaluate, resize, capture }) {
     await new Promise((resolve) => setTimeout(resolve, 0));
     const applyUpdatesDraft = state.drafts.get('layout-smoke-track')?.title === 'Alternate smoke title';
     const originalSurface = getComputedStyle(matchDialog).backgroundColor;
-    themeButton.click();
+    await toggleTheme();
     await new Promise((resolve) => setTimeout(resolve, 20));
     const alternateSurface = getComputedStyle(matchDialog).backgroundColor;
-    themeButton.click();
+    await toggleTheme();
     await new Promise((resolve) => setTimeout(resolve, 20));
     const matchReview = {
       reviewKeepsInspector,

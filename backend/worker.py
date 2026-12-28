@@ -28,7 +28,7 @@ from metadata.formats import (
     artwork_thumbnail, staged_artwork, write_metadata, validate_lrc, text_list,
 )
 
-WORKER_VERSION = "1.3.0"
+WORKER_VERSION = "1.4.0"
 DB_PATH = os.environ.get("MUSIC_METADATA_DB")
 db: Optional[sqlite3.Connection] = None
 
@@ -80,6 +80,23 @@ def database() -> Optional[sqlite3.Connection]:
         db.execute("INSERT OR IGNORE INTO schema_migrations(version, applied_at) VALUES (1, datetime('now'))")
         db.commit()
     return db
+
+
+def clear_cache(payload: dict[str, Any]) -> dict[str, int]:
+    conn = database()
+    if conn is None:
+        raise MetadataError("CACHE_UNAVAILABLE", "The library cache is unavailable.")
+    with conn:
+        count = conn.execute("DELETE FROM library_cache").rowcount
+    return {"records": count}
+
+
+def fpcalc_status(payload: dict[str, Any]) -> dict[str, bool]:
+    try:
+        resolve_fpcalc(payload.get("configuredPath"))
+    except MetadataError:
+        return {"available": False}
+    return {"available": True}
 
 
 def cache_record(record: dict[str, Any]) -> None:
@@ -483,7 +500,7 @@ def acoustid(payload: dict[str, Any]) -> dict[str, Any]:
     params = urllib.parse.urlencode({"client": api_key, "meta": "recordings+releasegroups+compress", "duration": int(round(duration)), "fingerprint": fingerprint_value}).encode("ascii")
     request = urllib.request.Request(
         "https://api.acoustid.org/v2/lookup", data=params, method="POST",
-        headers={"User-Agent": "Tagify/1.0", "Content-Type": "application/x-www-form-urlencoded"},
+        headers={"User-Agent": f"Tagify/{WORKER_VERSION}", "Content-Type": "application/x-www-form-urlencoded"},
     )
     try:
         with urllib.request.urlopen(request, timeout=20) as response:
@@ -519,6 +536,8 @@ def error_object(exc: Exception) -> dict[str, Any]:
 
 ACTIONS = {
     "scan": scan,
+    "clear_cache": clear_cache,
+    "fpcalc_status": fpcalc_status,
     "artwork_thumbnail": lambda payload: artwork_thumbnail(
         validate_regular_file(payload.get("path", "")), payload["imageHash"]
     ),
@@ -541,7 +560,10 @@ def main() -> None:
             request_id = message.get("requestId")
             action = message.get("action")
             payload = message.get("payload") or {}
-            if action == "ping": result = {"workerVersion": WORKER_VERSION, "mutagenAvailable": _mutagen_available()}
+            if action == "ping":
+                from metadata.formats import mutagen
+                result = {"workerVersion": WORKER_VERSION, "mutagenAvailable": _mutagen_available(),
+                          "mutagenVersion": getattr(mutagen, "version_string", None)}
             elif action == "shutdown":
                 respond({"requestId": request_id, "ok": True, "result": {"stopped": True}}); break
             elif action in ACTIONS: result = ACTIONS[action](payload)

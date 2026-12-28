@@ -1,35 +1,107 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod backend;
+mod geometry;
 #[cfg(all(debug_assertions, feature = "layout-smoke"))]
 mod layout_smoke;
 
 use backend::Backend;
-use serde_json::Value;
+use serde_json::{json, Value};
+use tauri_plugin_opener::OpenerExt;
 use std::{
     fs,
     path::PathBuf,
     sync::atomic::{AtomicBool, Ordering},
 };
 use tauri::{
-    ipc::Channel, webview::NewWindowResponse, Manager, PhysicalSize, RunEvent, State,
+    ipc::Channel, webview::NewWindowResponse, Manager, RunEvent, State, Theme,
     WebviewWindowBuilder, WindowEvent,
 };
 
 struct AppState {
     backend: Backend,
     data_dir: PathBuf,
+    geometry: geometry::WindowGeometry,
+    deciding: AtomicBool,
     closing: AtomicBool,
     finished: AtomicBool,
 }
 
+fn native_result(ok: bool, message: &str) -> Value {
+    if ok {
+        json!({"ok": true})
+    } else {
+        json!({"ok": false, "error": {"message": message}})
+    }
+}
+
 #[tauri::command]
 async fn music_request(
+    app: tauri::AppHandle,
     state: State<'_, AppState>,
     channel: String,
     payload: Value,
 ) -> Result<Value, ()> {
-    Ok(state.backend.invoke(channel, payload).await)
+    if state.closing.load(Ordering::Acquire) {
+        return Err(());
+    }
+    if channel == "app:set-theme" {
+        let theme = match payload.as_str() {
+            Some("light") => Some(Theme::Light),
+            Some("dark") => Some(Theme::Dark),
+            Some("system") => None,
+            _ => return Err(()),
+        };
+        let window = app.get_webview_window("main").ok_or(())?;
+        return Ok(native_result(
+            window.set_theme(theme).is_ok(),
+            "Could not update the native window theme.",
+        ));
+    }
+    if channel == "app:open-data-directory" {
+        let path = state.data_dir.to_str().filter(|_| state.data_dir.is_dir());
+        let opened = path.is_some_and(|path| app.opener().open_path(path, None::<&str>).is_ok());
+        return Ok(native_result(opened, "Could not open the application data directory."));
+    }
+    if channel == "app:open-repository" {
+        let result = app.opener().open_url(env!("CARGO_PKG_REPOSITORY"), None::<&str>);
+        return Ok(native_result(result.is_ok(), "Could not open the GitHub repository."));
+    }
+    if channel == "app:quit-after-save" {
+        request_close(&app);
+        return Ok(json!({"ok": true}));
+    }
+    if channel == "app:close-response" {
+        if state.deciding.load(Ordering::Acquire) && payload == true {
+            let result = state.backend
+                .invoke("app:can-close".into(), json!({"commit": true}))
+                .await;
+            if result["result"]["writing"] == true {
+                state.deciding.store(false, Ordering::Release);
+                return Ok(native_result(false, "Wait for the current write to finish before quitting."));
+            }
+            if result["ok"] == true || result["error"]["code"] == "WORKER_UNAVAILABLE" {
+                begin_shutdown(&app);
+            }
+        }
+        state.deciding.store(false, Ordering::Release);
+        return Ok(json!({"ok": true}));
+    }
+    if channel == "app:can-close" && !payload.is_null() {
+        return Err(());
+    }
+    let status = channel == "app:status";
+    let diagnostics = channel == "app:diagnostics";
+    let mut response = state.backend.invoke(channel, payload).await;
+    if diagnostics && response["ok"] == true {
+        response["result"]["dataDir"] = json!(state.data_dir.to_string_lossy());
+    }
+    if status && response["ok"] == true {
+        response["result"]["application"]["name"] = json!(app.config().product_name);
+        response["result"]["application"]["identifier"] = json!(app.config().identifier);
+        response["result"]["application"]["runtime"] = json!(tauri::VERSION);
+    }
+    Ok(response)
 }
 
 #[tauri::command]
@@ -43,12 +115,59 @@ fn initial_column_widths(state: State<'_, AppState>) -> Option<Value> {
     serde_json::from_slice(&bytes).ok()
 }
 
+#[cfg(target_os = "macos")]
+mod macos {
+    use super::{request_close, AppState};
+    use std::sync::{atomic::Ordering, OnceLock};
+    use tauri::{AppHandle, Manager};
+
+    static APP: OnceLock<AppHandle> = OnceLock::new();
+
+    extern "C" {
+        fn tagify_install_quit_handler() -> bool;
+    }
+
+    pub fn install(app: &AppHandle) -> Result<(), &'static str> {
+        APP.set(app.clone()).map_err(|_| "Duplicate quit handler")?;
+        // Setup runs on the main thread after Tao installs its AppKit delegate.
+        if unsafe { tagify_install_quit_handler() } {
+            Ok(())
+        } else {
+            Err("Could not install the AppKit quit handler")
+        }
+    }
+
+    #[no_mangle]
+    extern "C" fn tagify_request_quit() -> bool {
+        let Some(app) = APP.get() else {
+            return false;
+        };
+        if app.state::<AppState>().finished.load(Ordering::Acquire) {
+            return true;
+        }
+        request_close(app);
+        false
+    }
+}
+
+fn request_close(app: &tauri::AppHandle) {
+    let state = app.state::<AppState>();
+    if state.closing.load(Ordering::Acquire) || state.deciding.swap(true, Ordering::AcqRel) {
+        return;
+    }
+    // Before the bridge subscribes the editor cannot yet accept changes.
+    if !state.backend.request_close() {
+        begin_shutdown(app);
+    }
+}
+
 fn begin_shutdown(app: &tauri::AppHandle) {
     let state = app.state::<AppState>();
     if state.closing.swap(true, Ordering::AcqRel) {
         return;
     }
     if let Some(window) = app.get_webview_window("main") {
+        state.geometry.save(&window, &state.data_dir);
         let _ = window.hide();
     }
     let app = app.clone();
@@ -90,23 +209,33 @@ fn main() {
             let ephemeral = std::env::var_os("MUSIC_METADATA_WEBVIEW_EPHEMERAL")
                 .is_some_and(|flag| flag == "1");
             let data_dir = data_dir(app.handle(), ephemeral)?;
-            let light = fs::read(data_dir.join("settings.json"))
+            let theme = fs::read(data_dir.join("settings.json"))
                 .ok()
                 .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
-                .is_some_and(|settings| settings["theme"] == "light");
+                .map(|settings| match settings["theme"].as_str() {
+                    Some("light") => Some(Theme::Light),
+                    Some("system") => None,
+                    _ => Some(Theme::Dark),
+                })
+                .unwrap_or(Some(Theme::Dark));
             let backend = Backend::launch(app.handle(), &data_dir)?;
             let webview_data = data_dir.join("webview");
             app.manage(AppState {
                 backend,
+                geometry: geometry::WindowGeometry::default(),
                 data_dir,
+                deciding: AtomicBool::new(false),
                 closing: AtomicBool::new(false),
                 finished: AtomicBool::new(false),
             });
+            #[cfg(target_os = "macos")]
+            macos::install(app.handle())?;
             let config = &app.config().app.windows[0];
             let window = WebviewWindowBuilder::from_config(app, config)?
                 .data_directory(webview_data)
                 .incognito(ephemeral)
-                .background_color(if light {
+                .theme(theme)
+                .background_color(if theme == Some(Theme::Light) {
                     (245, 245, 247, 255).into()
                 } else {
                     (29, 29, 31, 255).into()
@@ -120,29 +249,22 @@ fn main() {
                 })
                 .on_new_window(|_, _| NewWindowResponse::Deny)
                 .build()?;
-            // Apply the configured dimensions to the full window, including the native frame.
-            let scale = window.scale_factor()?;
-            let inner = window.inner_size()?;
-            let outer = window.outer_size()?;
-            let frame_width = outer.width.saturating_sub(inner.width);
-            let frame_height = outer.height.saturating_sub(inner.height);
-            let inside = |width: f64, height: f64| {
-                PhysicalSize::new(
-                    ((width * scale).round() as u32).saturating_sub(frame_width),
-                    ((height * scale).round() as u32).saturating_sub(frame_height),
-                )
-            };
-            window.set_min_size(Some(inside(900.0, 650.0)))?;
-            window.set_size(inside(1180.0, 780.0))?;
+            let state = app.state::<AppState>();
+            state.geometry.restore(&window, &state.data_dir, config)?;
             window.show()?;
             #[cfg(all(debug_assertions, feature = "layout-smoke"))]
             layout_smoke::start(window);
             Ok(())
         })
         .on_window_event(|window, event| {
+            if matches!(event, WindowEvent::Moved(_) | WindowEvent::Resized(_)) {
+                if let Some(webview) = window.app_handle().get_webview_window("main") {
+                    window.state::<AppState>().geometry.capture(&webview);
+                }
+            }
             if let WindowEvent::CloseRequested { api, .. } = event {
                 api.prevent_close();
-                begin_shutdown(window.app_handle());
+                request_close(window.app_handle());
             }
         })
         .build(tauri::generate_context!())
@@ -152,7 +274,7 @@ fn main() {
         if let RunEvent::ExitRequested { api, .. } = event {
             if !app.state::<AppState>().finished.load(Ordering::Acquire) {
                 api.prevent_exit();
-                begin_shutdown(app);
+                request_close(app);
             }
         }
     });

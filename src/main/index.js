@@ -5,6 +5,7 @@ const { tmpdir } = require('node:os');
 const path = require('node:path');
 const fs = require('node:fs');
 const crypto = require('node:crypto');
+const { application, userAgent } = require('./application');
 const { PythonBridge } = require('./workers/python-bridge');
 const { JobManager } = require('./jobs/job-manager');
 const { MusicBrainzService, candidatesFromAcoustId } = require('./services/musicbrainz.service');
@@ -37,11 +38,13 @@ const outputFolderSession = new OutputFolderSession();
 const jobs = new JobManager();
 const musicBrainz = new MusicBrainzService();
 const metadataMatcher = new MetadataMatchService({ musicBrainz, getSettings: readSettings });
-const lrclib = new LrclibService({ userAgent: `Tagify/${process.env.MUSIC_METADATA_APP_VERSION || '1.3.0'}` });
+const lrclib = new LrclibService({ userAgent });
 const shutdownController = new AbortController();
 let worker;
 let workerStatus = { ready: false, starting: true, message: 'Starting metadata worker…' };
 let shuttingDown = false;
+const activeRequests = new Set();
+let clearingCache = false;
 let shutdownPromise = null;
 
 function settingsPath() { return path.join(dataDir, 'settings.json'); }
@@ -53,44 +56,95 @@ function defaults() {
   };
 }
 
+function validateSettings(patch, persisted = false) {
+  object(patch, 'settings');
+  const schema = defaults();
+  const limits = { acoustIdApiKey: 200, discogsToken: 500, fpcalcPath: 4096 };
+  for (const [key, value] of Object.entries(patch)) {
+    if (!Object.hasOwn(schema, key)) {
+      if (persisted) continue;
+      throw new AppError('INVALID_REQUEST', 'Unknown setting.');
+    }
+    let valid = typeof value === 'boolean';
+    if (key === 'theme') valid = ['light', 'dark', 'system'].includes(value);
+    else if (key === 'panelRatio') valid = Number.isFinite(value) && value >= 0.45 && value <= 0.75;
+    else if (Object.hasOwn(limits, key)) {
+      valid = typeof value === 'string' && value.length <= limits[key] && !/[\x00-\x1f\x7f]/u.test(value)
+        && (key === 'fpcalcPath' || !/\s/u.test(value.trim()));
+    }
+    if (!valid) throw new AppError('INVALID_REQUEST', `Invalid setting: ${key}.`);
+  }
+}
+
+function settingsError(error, operation) {
+  const denied = ['EPERM', 'EACCES', 'EROFS'].includes(error.code);
+  return new AppError(denied ? 'SETTINGS_PERMISSION' : `SETTINGS_${operation.toUpperCase()}`,
+    `Cannot ${operation} settings.json${denied ? ' (permission denied)' : ''}. Existing settings were preserved.`);
+}
+
 function readSettings() {
+  let bytes;
+  let found = false;
   try {
-    const { outputFolder: _legacyOutputFolder, ...persisted } = JSON.parse(fs.readFileSync(settingsPath(), 'utf8'));
-    return { ...defaults(), ...persisted };
-  } catch { return defaults(); }
+    const file = settingsPath();
+    if (!fs.lstatSync(file).isFile()) throw new Error('Invalid settings file');
+    found = true;
+    bytes = fs.readFileSync(file);
+  } catch (error) {
+    if (error.code === 'ENOENT' && !found) return defaults();
+    throw settingsError(error, 'read');
+  }
+  let parsed;
+  try {
+    parsed = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes));
+  } catch {
+    throw new AppError('SETTINGS_JSON', 'settings.json contains invalid JSON or encoding. Settings were preserved.');
+  }
+  try {
+    validateSettings(parsed, true);
+  } catch {
+    throw new AppError('SETTINGS_INVALID', 'settings.json contains invalid values. Settings were preserved.');
+  }
+  const { outputFolder: _legacyOutputFolder, ...persisted } = parsed;
+  return { ...defaults(), ...persisted };
+}
+
+function safeSettings(current = readSettings()) {
+  const visible = {};
+  for (const key of Object.keys(defaults())) visible[key] = current[key];
+  for (const key of ['acoustIdApiKey', 'discogsToken']) visible[key] = current[key] ? '••••••••' : '';
+  return visible;
 }
 
 function writeSettings(patch) {
-  const current = readSettings();
-  const allowed = {};
-  if (patch.theme === 'light' || patch.theme === 'dark') allowed.theme = patch.theme;
-  if (typeof patch.recursiveImport === 'boolean') allowed.recursiveImport = patch.recursiveImport;
-  if (typeof patch.confirmImport === 'boolean') allowed.confirmImport = patch.confirmImport;
-  if (Number.isFinite(patch.panelRatio)) allowed.panelRatio = Math.min(0.75, Math.max(0.45, patch.panelRatio));
-  if (typeof patch.acoustIdApiKey === 'string' && patch.acoustIdApiKey.length <= 200) allowed.acoustIdApiKey = patch.acoustIdApiKey.trim();
-  if (typeof patch.discogsToken === 'string' && patch.discogsToken.length <= 500) allowed.discogsToken = patch.discogsToken.trim();
-  if (Object.hasOwn(patch, 'fpcalcPath')) allowed.fpcalcPath = string(patch.fpcalcPath, 'fpcalcPath', { max: 4096 }).trim();
-  for (const name of ['enableLyricsLookup', 'preferSyncedLyrics', 'preserveExistingLyrics', 'exportLrcSidecar', 'requireLyricsReview']) {
-    if (typeof patch[name] === 'boolean') allowed[name] = patch[name];
+  validateSettings(patch);
+  const next = { ...readSettings(), ...patch };
+  for (const key of ['acoustIdApiKey', 'discogsToken', 'fpcalcPath']) {
+    if (Object.hasOwn(patch, key)) next[key] = patch[key].trim();
   }
-  const next = { ...current, ...allowed };
-  fs.mkdirSync(path.dirname(settingsPath()), { recursive: true });
-  fs.writeFileSync(settingsPath(), JSON.stringify(next, null, 2), { mode: 0o600 });
-  try { fs.chmodSync(settingsPath(), 0o600); } catch { /* Windows permissions differ */ }
-  return {
-    ...next,
-    acoustIdApiKey: next.acoustIdApiKey ? '••••••••' : '',
-    discogsToken: next.discogsToken ? '••••••••' : ''
-  };
-}
-
-function safeSettings() {
-  const current = readSettings();
-  return {
-    ...current,
-    acoustIdApiKey: current.acoustIdApiKey ? '••••••••' : '',
-    discogsToken: current.discogsToken ? '••••••••' : ''
-  };
+  const file = settingsPath();
+  const temporary = `${file}.${crypto.randomUUID()}.tmp`;
+  let created = false;
+  try {
+    fs.mkdirSync(dataDir, { recursive: true });
+    const previous = fs.lstatSync(file, { throwIfNoEntry: false });
+    if (previous && !(previous.mode & 0o200)) throw Object.assign(new Error(), { code: 'EACCES' });
+    const fd = fs.openSync(temporary, 'wx', 0o600);
+    created = true;
+    try {
+      fs.writeFileSync(fd, JSON.stringify(next, null, 2));
+      fs.fsyncSync(fd);
+    } finally {
+      fs.closeSync(fd);
+    }
+    fs.renameSync(temporary, file);
+  } catch (error) {
+    if (created) {
+      try { fs.unlinkSync(temporary); } catch { /* Preserve the original write error. */ }
+    }
+    throw settingsError(error, 'write');
+  }
+  return safeSettings(next);
 }
 
 function writeMessage(message) {
@@ -115,13 +169,19 @@ function handle(channel, callback) {
 
 async function dispatch(channel, payload) {
   if (shuttingDown) return { ok: false, error: { code: 'APP_SHUTTING_DOWN', message: 'The application is shutting down.' } };
-  if (resettingLibrary && channel !== 'match:draft-result') {
+  if (resettingLibrary && !['match:draft-result', 'app:can-close'].includes(channel)) {
     return { ok: false, error: { code: 'IMPORT_BUSY', message: 'The current library is being replaced.' } };
+  }
+  if (clearingCache && !['app:status', 'app:can-close'].includes(channel)) {
+    return { ok: false, error: { code: 'CACHE_BUSY', message: 'Wait for cache clearing to finish.' } };
   }
   const handler = handlers.get(channel);
   if (!handler) return { ok: false, error: { code: 'UNAUTHORIZED', message: 'Unknown application request.' } };
+  const request = { channel };
+  activeRequests.add(request);
   try { return { ok: true, result: await handler(payload) }; }
   catch (error) { return { ok: false, error: publicError(error) }; }
+  finally { activeRequests.delete(request); }
 }
 
 function cleanupTemporaryArtwork() {
@@ -417,15 +477,61 @@ async function markSourceSaved(fileId, outputPath) {
 }
 
 function registerHandlers() {
-  handle('app:status', async () => ({
-    worker: workerStatus,
-    settings: safeSettings(),
-    outputFolder: outputFolderSession.current,
-    count: library.size
-  }));
+  handle('app:status', async () => {
+    let settings, settingsError;
+    try { settings = safeSettings(); } catch (error) { settingsError = publicError(error); }
+    return {
+      application,
+      worker: workerStatus,
+      settings, settingsError,
+      outputFolder: outputFolderSession.current,
+      count: library.size
+    };
+  });
+  handle('app:can-close', async (payload) => {
+    const writing = clearingCache || worker.unfinishedWrites.size > 0 || jobs.hasActiveType('batch-save')
+      || [...activeRequests].some(({ channel }) =>
+        ['metadata:save', 'batch:save', 'rename:apply', 'settings:set', 'settings:reset'].includes(channel));
+    if (payload?.commit === true && !writing) shuttingDown = true;
+    return { writing, busy: jobs.activeRuns.size > 0 || activeRequests.size > 1 };
+  });
+  handle('cache:clear', async () => {
+    if (jobs.activeRuns.size || activeRequests.size > 1 || worker.pending.size || worker.unfinishedWrites.size) {
+      throw new AppError('CACHE_BUSY', 'Wait for active tasks to finish before clearing the cache.');
+    }
+    clearingCache = true;
+    try {
+      const result = await worker.request('clear_cache');
+      musicBrainz.cache.clear();
+      metadataMatcher.searchCache.clear();
+      lrclib.cache.clear();
+      return result;
+    } finally {
+      clearingCache = false;
+    }
+  });
+  handle('app:diagnostics', async () => {
+    let settings;
+    try { settings = safeSettings(); } catch (error) {
+      if (!error.code?.startsWith('SETTINGS_')) throw error;
+    }
+    const fpcalc = worker.ready && settings ? await worker.request('fpcalc_status', { configuredPath: settings.fpcalcPath }) : null;
+    return {
+      worker: { ready: worker.ready && workerStatus.ready, version: workerStatus.version, mutagen: workerStatus.mutagen },
+      platform: process.platform, architecture: process.arch,
+      discogs: settings && Boolean(settings.discogsToken), acoustId: settings && Boolean(settings.acoustIdApiKey),
+      fpcalc: fpcalc?.available
+    };
+  });
   handle('settings:get', async () => safeSettings());
+  handle('settings:reset', async () => {
+    const preferences = defaults();
+    for (const key of ['acoustIdApiKey', 'discogsToken', 'fpcalcPath']) delete preferences[key];
+    return writeSettings(preferences);
+  });
   handle('settings:set', async (payload) => {
     const patch = object(payload, 'settings');
+    validateSettings(patch);
     if (Object.hasOwn(patch, 'fpcalcPath')) {
       const executable = string(patch.fpcalcPath, 'fpcalcPath', { max: 4096 }).trim();
       if (executable && executable !== readSettings().fpcalcPath
@@ -832,6 +938,8 @@ async function startWorker() {
     workerStatus = handshake.mutagenAvailable
       ? { ready: true, message: 'Metadata worker ready.' }
       : { ready: false, message: 'Mutagen is missing from the metadata worker.' };
+    workerStatus.version = handshake.workerVersion;
+    workerStatus.mutagen = handshake.mutagenVersion;
   } catch (error) {
     workerStatus = { ready: false, message: error.message, code: error.code };
   }
@@ -854,7 +962,7 @@ lines.on('line', async (line) => {
     else pending?.resolve(payload);
   } else if (kind === 'invoke') {
     // Settings and the in-memory library are available before the worker handshake.
-    if (channel !== 'app:status' && channel !== 'library:list') await started;
+    if (channel !== 'app:status' && channel !== 'app:can-close' && channel !== 'library:list') await started;
     writeMessage({ kind: 'result', id, payload: await dispatch(channel, payload) });
   }
 });

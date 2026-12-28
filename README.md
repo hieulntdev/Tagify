@@ -2,7 +2,7 @@
 
 A local-first Tauri v2 desktop utility for reviewing and editing audio metadata. It uses the system WebView, an HTML/CSS/JavaScript frontend, and a Python/Mutagen worker. MusicBrainz, iTunes, Deezer, optional Discogs, and AcoustID fingerprint results are suggestion sources only. Changes reach audio files only through the explicit Preview & Save flow.
 
-Tagify 1.3.0 targets macOS 13.5 or later on Apple Silicon and Intel, and Windows x64 with WebView2.
+Tagify 1.4.0 targets macOS 13.5 or later on Apple Silicon and Intel, and Windows x64 with WebView2.
 
 - `src/renderer` contains the UI and browser state.
 - `src/tauri/bridge.js` connects `window.musicApp` to Tauri commands and events.
@@ -10,6 +10,36 @@ Tagify 1.3.0 targets macOS 13.5 or later on Apple Silicon and Intel, and Windows
 - `src/main` and `backend` build into the `music-backend` and `metadata-worker` sidecars. They run workflows and process metadata over JSON pipes.
 - `scripts/prepare-desktop.js` stages the frontend and builds both sidecars for the host architecture.
 - `src-tauri/icons` contains the Tagify app icon in PNG, ICNS, and ICO formats.
+
+## Using Tagify
+
+### Getting started and importing music
+
+Use Import files or Import folder to scan audio. Settings → Library controls recursive scans and the replacement prompt. Replacing a library discards pending drafts. Search the library or use the list and status filters to narrow results.
+
+### Editing metadata and artwork
+
+Open a track to edit fields in the inspector. Check multiple tracks and use Batch Edit to apply changes to selected fields. In Artwork, replace or remove the cover. These changes stay in the session until you save them.
+
+### Auto Match and lyrics
+
+Check tracks and open Auto Match. Manual Match Review lets you select candidates and fields. Auto Apply Best Match stages eligible suggestions. Check Jobs, Logs and Issues for results. In Lyrics, edit Plain and Synced text separately or search LRCLIB. Review ambiguous results and correct invalid timestamps before saving.
+
+### Output Folder, Preview & Save and Rename
+
+Choose an Output Folder outside the imported folders. Choose it again after restarting. Preview & Save reviews edits for checked tracks, or the active track when none are checked. Confirm Save writes verified copies. Rename previews a filename template for checked tracks and creates separate copies. Existing files and sources are protected. WAV metadata is read-only.
+
+### Providers and troubleshooting
+
+MusicBrainz, iTunes, Deezer and LRCLIB require network access. Configure optional Discogs and AcoustID credentials in Settings → Providers & fingerprinting. Fingerprinting also needs Chromaprint fpcalc. If detection fails, enter its executable path and confirm it. For unavailable workers, check Diagnostics. If settings cannot be read, check permissions and the JSON file in the application data directory.
+
+### Keyboard shortcuts
+
+Press Ctrl or ⌘ K to open Commands and Enter to run the first available result. Shift+F10 opens a track menu. Use arrows, Home and End to navigate and Escape to close. Use Ctrl or ⌘ click and Shift-click to select tracks.
+
+### Application settings
+
+Settings → Application offers Light, Dark and System themes. Restore Default Settings resets preferences while retaining credentials and fpcalc. Clear Cache removes reusable artwork thumbnails, provider lookups and the SQLite scan cache. Diagnostics previews local status and lets you copy a filtered summary. About shows the running version and offline release history.
 
 ## Auto Match
 
@@ -139,6 +169,10 @@ For a packaged macOS app, set `MUSIC_METADATA_BUNDLE_DIR` to the absolute `Tagif
 ## Source checkout
 
 Keep source, `tests/`, manifests, lockfiles, app icons, and build scripts in Git. `.gitignore` excludes installed dependencies, generated frontend files, native build output, test and release packages, and local profiles. `.desktop-build/` is the working directory for sidecar bundling. If a portable Python installation lives there, recreate `.venv` after cleaning that installation.
+
+## License
+
+Tagify is distributed as freeware. Copyright © 2026 Hieu LNT. All rights reserved. See [LICENSE](LICENSE).
 
 ## Third-party assets
 

@@ -4,9 +4,11 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { execFileSync } = require('node:child_process');
 const { buildSync } = require('esbuild');
-const { version } = require('../package.json');
+const { version, author, description, repository, license, licenseName, copyright } = require('../package.json');
 const lock = require('../package-lock.json');
-const { version: tauriVersion, bundle: { macOS } } = require('../src-tauri/tauri.conf.json');
+const { version: tauriVersion, bundle: bundleConfig } = require('../src-tauri/tauri.conf.json');
+
+const { macOS, publisher, shortDescription, longDescription } = bundleConfig;
 
 const component = '(?:0|[1-9][0-9]*)';
 const releaseVersion = new RegExp(`^${component}\\.${component}\\.${component}$`);
@@ -15,6 +17,46 @@ if (typeof version !== 'string' || !releaseVersion.test(version)) {
 }
 if (lock.version !== version || lock.packages[''].version !== version || tauriVersion !== version) {
   throw new Error(`Synchronize the Tagify version in package-lock.json and tauri.conf.json with package.json (${version}).`);
+}
+
+const cargo = fs.readFileSync(path.join(__dirname, '../src-tauri/Cargo.toml'), 'utf8').split('[features]')[0];
+const cargoLock = fs.readFileSync(path.join(__dirname, '../src-tauri/Cargo.lock'), 'utf8');
+const workerSource = fs.readFileSync(path.join(__dirname, '../backend/worker.py'), 'utf8');
+const cargoVersion = cargo.match(/^version = "([^"]+)"/m)?.[1];
+const lockedVersion = cargoLock.match(/^name = "tagify"\r?\nversion = "([^"]+)"/m)?.[1];
+const workerVersion = workerSource.match(/^WORKER_VERSION = "([^"]+)"/m)?.[1];
+if ([cargoVersion, lockedVersion, workerVersion].some((value) => value !== version)) {
+  throw new Error(`Synchronize Cargo.toml, Cargo.lock and WORKER_VERSION with package.json (${version}).`);
+}
+if (publisher !== author || shortDescription !== description || longDescription !== description ||
+    !cargo.includes(`authors = ["${author}"]`) || !cargo.includes(`description = "${description}"`) ||
+    !cargo.includes(`repository = "${repository}"`)) {
+  throw new Error('Synchronize application metadata with package.json.');
+}
+
+const notice = fs.readFileSync(path.join(__dirname, '../LICENSE'), 'utf8').replaceAll('\r\n', '\n').trim();
+if (license !== 'SEE LICENSE IN LICENSE' || lock.packages[''].license !== license ||
+    bundleConfig.license !== licenseName || bundleConfig.copyright !== copyright ||
+    bundleConfig.resources?.['../LICENSE'] !== 'LICENSE' || !cargo.includes('license-file = "../LICENSE"') ||
+    notice !== `License: ${licenseName}\n${copyright}`) {
+  throw new Error('Synchronize license and copyright metadata with LICENSE.');
+}
+
+function documentation() {
+  const read = (name) => fs.readFileSync(path.join(__dirname, '..', name), 'utf8').replaceAll('\r\n', '\n');
+  const help = read('README.md').split('## Using Tagify\n')[1]?.split('\n## ')[0].trim();
+  if (!help) throw new Error('Missing Using Tagify section in README.md.');
+  const releases = [];
+  for (const section of read('CHANGELOG.md').split(/^## /m)) {
+    const [heading, ...body] = section.split('\n');
+    const match = heading.match(/^\[([^\]]+)\](?: - (\d{4}-\d{2}-\d{2}))?$/);
+    if (!match || !releaseVersion.test(match[1])) continue;
+    const [, release, date] = match;
+    if (date && new Date(date).toISOString().slice(0, 10) !== date) throw new Error('Invalid release date.');
+    releases.push({ version: release, date, body: body.join('\n').trim() });
+  }
+  if (!releases.length) throw new Error('No release history in CHANGELOG.md.');
+  return { help, releases };
 }
 
 function checkMacOSPython(python, target) {
@@ -109,6 +151,7 @@ fs.cpSync(path.join(root, 'src', 'renderer'), dist, {
 buildSync({
   entryPoints: [path.join(root, 'src/tauri/bridge.js')],
   outfile: path.join(dist, 'tauri-bridge.js'),
+  define: { TAGIFY_DOCUMENTATION: JSON.stringify(documentation()) },
   platform: 'browser',
   format: 'esm',
   bundle: true

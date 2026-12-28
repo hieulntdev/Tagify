@@ -1,5 +1,7 @@
 'use strict';
 
+const { userAgent: appUserAgent } = require('../application');
+
 const { setTimeout: delay } = require('node:timers/promises');
 const { parseFilename } = require('./filename-query');
 
@@ -106,7 +108,7 @@ class LrclibError extends Error {
 }
 
 class LrclibService {
-  constructor({ fetchImpl = globalThis.fetch, userAgent = 'Tagify/1.0', minInterval = 350, timeout = 12000, retries = 2, random = Math.random } = {}) {
+  constructor({ fetchImpl = globalThis.fetch, userAgent = appUserAgent, minInterval = 350, timeout = 12000, retries = 2, random = Math.random } = {}) {
     this.fetchImpl = fetchImpl; this.userAgent = userAgent; this.minInterval = minInterval;
     this.timeout = timeout; this.retries = retries; this.random = random; this.lastRequest = 0;
     this.queue = Promise.resolve(); this.cache = new Map();

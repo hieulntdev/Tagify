@@ -74,6 +74,44 @@ test('auto batch stages independent drafts over IPC, handles conflicts and cance
   assert.equal(startup.worker.ready, false);
   assert.equal(startup.settings.theme, 'dark');
   assert.deepEqual(await invoke('library:list'), []);
+  const file = path.join(profile, 'settings.json');
+  const legacy = { theme: 'light', outputFolder: 'old', discogsToken: 'fixture-token', future: 'private' };
+  fs.mkdirSync(profile, { recursive: true });
+  fs.writeFileSync(file, JSON.stringify(legacy));
+  const old = await invoke('settings:get');
+  assert.equal(old.theme, 'light');
+  assert.equal(old.discogsToken, '••••••••');
+  assert.equal(old.future, undefined);
+  assert.equal(old.outputFolder, undefined);
+  for (const invalid of [{ theme: 'unknown' }, { discogsToken: 'x'.repeat(501) }, { acoustIdApiKey: 'x'.repeat(201) },
+    { recursiveImport: 1 }, { panelRatio: 1 }, { outputFolder: 'invalid' }, { discogsToken: 'bad token' }]) {
+    await assert.rejects(invoke('settings:set', { confirmImport: false, ...invalid }), { code: 'INVALID_REQUEST' });
+    assert.deepEqual(JSON.parse(fs.readFileSync(file)), legacy);
+  }
+  for (const [bad, code] of [['{', 'SETTINGS_JSON'], ['null', 'SETTINGS_INVALID'], ['{"theme":false}', 'SETTINGS_INVALID']]) {
+    fs.writeFileSync(file, bad);
+    assert.equal((await invoke('app:status')).settingsError.code, code);
+    await assert.rejects(invoke('settings:set', { theme: 'dark' }), { code });
+    assert.equal(fs.readFileSync(file, 'utf8'), bad);
+  }
+  fs.writeFileSync(file, JSON.stringify(legacy));
+  if (process.platform !== 'win32' && process.getuid() !== 0) {
+    fs.chmodSync(file, 0o000);
+    await assert.rejects(invoke('settings:get'), { code: 'SETTINGS_PERMISSION' });
+    fs.chmodSync(file, 0o400);
+    await assert.rejects(invoke('settings:set', { theme: 'dark' }), { code: 'SETTINGS_PERMISSION' });
+    assert.deepEqual(JSON.parse(fs.readFileSync(file)), legacy);
+    fs.chmodSync(file, 0o600);
+  }
+  await invoke('settings:set', { theme: 'dark' });
+  assert.equal(JSON.parse(fs.readFileSync(file)).discogsToken, legacy.discogsToken);
+  assert.equal(JSON.parse(fs.readFileSync(file)).future, legacy.future);
+  assert.equal((await invoke('app:can-close')).writing, false);
+  await invoke('settings:set', { theme: 'system', fpcalcPath: 'fixture-path' });
+  const reset = await invoke('settings:reset');
+  assert.equal(reset.theme, 'dark');
+  assert.equal(reset.fpcalcPath, 'fixture-path');
+  assert.equal(reset.discogsToken, '••••••••');
   const picks = await invoke('library:pick-files');
   assert.equal(events.find((event) => event.channel === 'worker:status')?.payload.ready, true);
   const { records } = await invoke('library:scan', { paths: picks.paths });
@@ -82,6 +120,7 @@ test('auto batch stages independent drafts over IPC, handles conflicts and cance
   snapshots = new Map(ids.map((id) => [id, editor.matchDraftSnapshot(id)]));
   editor.setDraftField(ids[0], 'comment', 'Edited while searching');
   const auto = await invoke('match:batch-start', { fileIds: ids.slice(0, 121), mode: 'auto-apply' });
+  await assert.rejects(invoke('cache:clear'), { code: 'CACHE_BUSY' });
   const complete = await waitFor('jobs:progress', (job) => job.id === auto.id && job.state === 'completed');
   await Promise.all(acknowledge);
   assert.deepEqual([complete.total, complete.processed, complete.applied, complete.noMatch, complete.skipped, complete.failed], [121, 121, 119, 1, 1, 0]);

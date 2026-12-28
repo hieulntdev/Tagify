@@ -210,8 +210,10 @@ test('Tauri close uses centralized graceful shutdown before quitting', () => {
   const transport = fs.readFileSync(path.join(root, 'src-tauri/src/backend.rs'), 'utf8');
   const main = fs.readFileSync(path.join(root, 'src/main/index.js'), 'utf8');
   const bridge = fs.readFileSync(path.join(root, 'src/main/workers/python-bridge.js'), 'utf8');
-  assert.match(host, /WindowEvent::CloseRequested[\s\S]*api.prevent_close\(\)[\s\S]*begin_shutdown\(/);
-  assert.match(host, /RunEvent::ExitRequested[\s\S]*api.prevent_exit\(\)[\s\S]*begin_shutdown\(/);
+  assert.match(host, /WindowEvent::CloseRequested[\s\S]*api.prevent_close\(\)[\s\S]*request_close\(/);
+  assert.match(host, /RunEvent::ExitRequested[\s\S]*api.prevent_exit\(\)[\s\S]*request_close\(/);
+  assert.match(host, /state\.deciding\.load\(Ordering::Acquire\) && payload == true/);
+  assert.match(transport, /app:close-requested/);
   assert.match(transport, /pub fn shutdown[\s\S]*self.transport.close\(\)[\s\S]*child.try_wait\(\)/);
   assert.match(main, /lines.once\('close', \(\) => requestShutdown\(\)\)/);
   assert.match(main, /jobs\.cancelAll\(\)/);

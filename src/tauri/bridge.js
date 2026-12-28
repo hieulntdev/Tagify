@@ -1,7 +1,9 @@
 import { Channel, invoke as tauriInvoke } from '@tauri-apps/api/core';
 
 const listeners = new Map();
+let pendingClose = false;
 const events = new Channel(({ channel, payload }) => {
+  if (channel === 'app:close-requested' && !listeners.has(channel)) pendingClose = true;
   for (const handler of listeners.get(channel) || []) handler(payload);
 });
 const eventSubscription = tauriInvoke('music_events', { events }).catch((error) => {
@@ -30,9 +32,27 @@ function subscribe(channel, handler) {
 }
 
 Object.defineProperty(window, 'musicApp', { value: Object.freeze({
-  app: Object.freeze({ status: () => invoke('app:status') }),
+  app: Object.freeze({
+    diagnostics: () => invoke('app:diagnostics'),
+    clearCache: () => invoke('cache:clear'),
+    status: () => invoke('app:status'),
+    setTheme: (theme) => invoke('app:set-theme', theme),
+    openDataDirectory: () => invoke('app:open-data-directory'),
+    openRepository: () => invoke('app:open-repository'),
+    quitAfterSave: () => invoke('app:quit-after-save'),
+    canClose: () => invoke('app:can-close'),
+    respondToClose: (approved) => invoke('app:close-response', approved),
+    onCloseRequested: (handler) => {
+      subscribe('app:close-requested', handler);
+      if (pendingClose) {
+        pendingClose = false;
+        handler();
+      }
+    }
+  }),
   ready,
-  settings: Object.freeze({ get: () => invoke('settings:get'), set: (patch) => invoke('settings:set', patch) }),
+  documentation: TAGIFY_DOCUMENTATION,
+  settings: Object.freeze({ reset: () => invoke('settings:reset'), get: () => invoke('settings:get'), set: (patch) => invoke('settings:set', patch) }),
   output: Object.freeze({ pickFolder: () => invoke('output:pick-folder') }),
   library: Object.freeze({
     pickFiles: () => invoke('library:pick-files'),

@@ -164,6 +164,12 @@ impl Backend {
         receive.recv().await.unwrap_or_else(unavailable)
     }
 
+    pub fn request_close(&self) -> bool {
+        self.transport.events.lock().unwrap().as_ref().is_some_and(|events| {
+            events.send(json!({ "channel": "app:close-requested", "payload": null })).is_ok()
+        })
+    }
+
     pub fn set_event_channel(&self, events: Channel<Value>) {
         *self.transport.events.lock().unwrap() = Some(events);
     }

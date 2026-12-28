@@ -1,7 +1,7 @@
 'use strict';
 
 const assert = require('node:assert/strict');
-const { spawn } = require('node:child_process');
+const { spawn, execFileSync } = require('node:child_process');
 const { once } = require('node:events');
 const fs = require('node:fs');
 const os = require('node:os');
@@ -43,7 +43,7 @@ async function main() {
       const timer = setTimeout(() => {
         waiting.delete(id);
         reject(new Error(`No response from WKWebView/WebView2 for ${request.action} ${id}.`));
-      }, 10000);
+      }, 35000);
       waiting.set(id, ({ result, error }) => {
         clearTimeout(timer);
         waiting.delete(id);
@@ -60,7 +60,7 @@ async function main() {
       const search = document.getElementById('globalSearch');
       const start = performance.now();
       while (!document.getElementById('logViewport').textContent.includes('Metadata worker ready.')) {
-        if (performance.now() - start > 8000) break;
+        if (performance.now() - start > 31000) break;
         await new Promise(resolve => setTimeout(resolve, 30));
       }
       const status = await window.musicApp.app.status();
@@ -79,16 +79,90 @@ async function main() {
     assert.equal(startup.title, productName);
     assert.equal(startup.brand, productName);
     assert.equal(startup.restoredWidth, 320);
+    const standard = await evaluate(`(async () => {
+      const byId = id => document.getElementById(id);
+      const waitFor = async check => {
+        for (let i = 0; i < 200; i++) {
+          if (check()) return;
+          await new Promise(resolve => setTimeout(resolve, 10));
+        }
+        throw new Error('Timed out waiting for application dialog');
+      };
+      byId('settingsButton').click();
+      document.querySelector('[data-settings-tab="application"]').click();
+      byId('aboutButton').click();
+      const about = byId('aboutName').textContent === document.title + ' ' + byId('appVersion').textContent
+        && byId('aboutLicense').textContent === 'License: Freeware'
+        && byId('aboutCopyright').textContent === 'Copyright © 2026 Hieu LNT. All rights reserved.';
+      byId('whatsNew').click();
+      const history = byId('infoContent').textContent.includes(byId('appVersion').textContent)
+        && !byId('infoContent').textContent.includes('Unreleased');
+      byId('infoDialog').close();
+      byId('aboutDiagnostics').click();
+      await waitFor(() => byId('infoDialog').open);
+      const diagnostics = byId('infoContent').textContent.includes('Unverified') && !byId('copyDiagnostics').hidden;
+      byId('infoDialog').close();
+      byId('aboutDialog').close();
+      byId('helpButton').click();
+      const help = byId('infoContent').textContent.includes('Preview & Save');
+      byId('infoDialog').close();
+      byId('themeSetting').value = 'system';
+      byId('saveSettings').click();
+      await waitFor(() => !byId('settingsDialog').open);
+      const system = (await window.musicApp.settings.get()).result.theme === 'system';
+      byId('settingsButton').click();
+      byId('resetSettings').click();
+      byId('confirmDialog').close('cancel');
+      await new Promise(resolve => setTimeout(resolve, 20));
+      const cancel = byId('themeSetting').value === 'system';
+      byId('resetSettings').click();
+      byId('confirmDialog').close('confirm');
+      await waitFor(() => byId('themeSetting').value === 'dark');
+      byId('settingsDialog').close();
+      return { about, history, diagnostics, help, system, cancel };
+    })()`);
+    assert.ok(Object.values(standard).every(Boolean), JSON.stringify(standard));
+    console.log('Application dialogs verified.');
     const report = await runLayoutSmokeTest({
       evaluate,
       resize: (width, height) => send({ action: 'resize', width, height })
     });
     console.log(`LAYOUT_SMOKE ${JSON.stringify(report)}`);
     if (!report.passed) process.exitCode = 1;
+    await evaluate(`(async () => {
+      const { state } = await import('./state/app-state.js');
+      state.records = [{fileId: 'quit-test', metadata: {}, artwork: []}];
+      state.activeId = 'quit-test';
+      state.drafts.set('quit-test', { title: 'Unsaved test' });
+    })()`);
+    if (process.platform === 'darwin') {
+      // Target only the isolated smoke process, even when another Tagify instance is open.
+      execFileSync('osascript', ['-l', 'JavaScript', '-e',
+        `ObjC.import('AppKit'); $.NSRunningApplication.runningApplicationWithProcessIdentifier(${child.pid}).terminate`]);
+    }
+    await evaluate(`(async () => {
+      const { state } = await import('./state/app-state.js');
+      if (${process.platform !== 'darwin'}) await window.musicApp.app.quitAfterSave();
+      const dialog = document.getElementById('confirmDialog');
+      for (let i = 0; !dialog.open && i < 100; i++) await new Promise(resolve => setTimeout(resolve, 10));
+      if (!dialog.open) throw new Error('Missing quit confirmation');
+      await window.musicApp.app.quitAfterSave();
+      dialog.close('cancel');
+      await new Promise(resolve => setTimeout(resolve, 80));
+      if (!state.drafts.size || dialog.open) throw new Error('Quit cancellation lost drafts');
+      state.drafts.clear();
+    })()`);
+  } catch (error) {
+    console.error(error);
+    throw error;
   } finally {
     child.stdin.end(JSON.stringify({ action: 'close' }) + '\n');
     const timer = setTimeout(() => child.kill(), 9000);
-    try { assert.deepEqual(await exit, [0, null]); }
+    try {
+      assert.deepEqual(await exit, [0, null]);
+      const bounds = JSON.parse(fs.readFileSync(path.join(data, 'window.json')));
+      assert.ok(bounds.width >= 900 && bounds.height >= 650);
+    }
     finally {
       clearTimeout(timer);
       fs.rmSync(data, { recursive: true, force: true });

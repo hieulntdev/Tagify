@@ -9,6 +9,8 @@ const $$ = (selector) => [...document.querySelectorAll(selector)];
 for (const placeholder of $$('[data-icon]')) placeholder.append(icon(placeholder.dataset.icon));
 await window.musicApp.ready;
 const table = new MusicTable($('#tableViewport'), $('#tableBody'), selectionChanged, activateTrack, revealTrack);
+let application;
+let settingsError;
 let selectedMatch = null;
 let currentRenamePreview = null;
 let renamePreviewVersion = 0;
@@ -623,6 +625,10 @@ async function confirmImport() {
 
 async function importSelection(type) {
   if (importPending) return;
+  if (settingsError) {
+    toast(settingsError.message, 'error');
+    return;
+  }
   importPending = true;
   const replace = controlsLocked || state.records.length > 0 || state.drafts.size > 0 || state.artworkOperations.size > 0
     || Boolean(state.batchArtworkOperation) || activeJobs.size > 0 || jobStarts.size > 0 || state.isSaving || lyricsRequests.size > 0;
@@ -630,6 +636,8 @@ async function importSelection(type) {
   let paths;
   try {
     if (ask && !await confirmImport()) return;
+    if (replace && !ask && hasUnsavedChanges() &&
+      await confirmAction('Replace library?', 'This discards unsaved metadata and artwork drafts.', 'Replace library') !== 'confirm') return;
     const result = await guarded(async () => {
       const library = window.musicApp.library;
       return unwrap(await (type === 'files' ? library.pickFiles() : library.pickFolder()));
@@ -709,6 +717,9 @@ async function stageArtwork() {
   if (!fileId || artworkPending) return;
   const result = await pickArtwork();
   if (!result || result.canceled || !getRecord(fileId)) return;
+  if (state.artworkOperations.has(fileId) &&
+    await confirmAction('Replace artwork draft?', 'The staged artwork change will be replaced.', 'Replace artwork') !== 'confirm') return;
+  if (!getRecord(fileId)) return;
   setDraftArtwork(fileId, { mode: 'replace', ...result });
   if (state.activeId === fileId) fillEditor(getRecord(fileId));
   else renderSummary();
@@ -731,16 +742,27 @@ async function stageBatchArtwork() {
   const ids = [...state.selectedIds];
   const result = await pickArtwork();
   if (!result || result.canceled || ids.length !== state.selectedIds.size || !ids.every((id) => state.selectedIds.has(id))) return;
+  if (state.batchArtworkOperation &&
+    await confirmAction('Replace batch artwork?', 'The staged batch artwork change will be replaced.', 'Replace artwork') !== 'confirm') return;
   state.batchArtworkOperation = { mode: 'replace', ...result };
   $('#batchArtworkStatus').textContent = `${result.mime}, ${formatBytes(result.bytesSize)} (REPLACE)`;
   openBatchDialog(); toast(`Artwork replacement staged for ${state.selectedIds.size} selected tracks.`);
 }
 
-function removeBatchArtwork() {
+async function removeBatchArtwork() {
+  if (await confirmAction('Remove artwork?', 'This replaces the staged batch artwork and removes embedded artwork from the selected Output copies.', 'Remove artwork') !== 'confirm') return;
   state.batchArtworkOperation = { mode: 'remove' }; $('#batchArtworkStatus').textContent = 'CLEAR (remove embedded artwork)';
 }
 
-function removeArtwork() { if (!state.activeId) return; setDraftArtwork(state.activeId, { mode: 'remove' }); fillEditor(getRecord(state.activeId)); toast('Artwork removal staged.'); }
+async function removeArtwork() {
+  const id = state.activeId;
+  if (!id) return;
+  if (await confirmAction('Remove artwork?', 'This replaces any staged artwork and removes embedded artwork from the pending Output copy.', 'Remove artwork') !== 'confirm') return;
+  if (state.activeId !== id) return;
+  setDraftArtwork(id, { mode: 'remove' });
+  fillEditor(getRecord(id));
+  toast('Artwork removal staged.');
+}
 
 async function previewMetadata(fileId) {
   const preview = await guarded(async () => unwrap(await window.musicApp.metadata.preview({ fileId, patch: state.drafts.get(fileId) || {}, artworkOperation: hasArtworkChange(fileId) ? state.artworkOperations.get(fileId) : null })), 'Preparing save preview…');
@@ -848,12 +870,18 @@ async function confirmPreview() {
         batchStarted = true;
         previewJobId = job.id;
         state.batchArtworkOperation = null; $('#batchArtworkStatus').textContent = 'KEEP (no change)';
-        if (progress) syncPreviewSaveJob(progress);
+        if (progress) {
+          syncPreviewSaveJob(progress);
+          if (!['queued', 'running'].includes(progress.state)) finishExitSave(progress.state === 'completed' && progress.saved === progress.total);
+        }
         else updateJob(job);
       } else for (const entry of preview.entries) if (previewItemStatuses.get(entry.fileId) === 'ready') setPreviewItemStatus(entry.fileId, 'failed');
     }
   } finally {
-    if (!batchStarted) state.isSaving = false;
+    if (!batchStarted) {
+      state.isSaving = false;
+      finishExitSave([...previewItemStatuses.values()].every((status) => status === 'saved'));
+    }
     $('#confirmSave').disabled = true;
     renderSummary();
   }
@@ -971,7 +999,10 @@ function updateJob(job) {
   activeJobs.delete(job.id);
   if (running) activeJobs.set(job.id, job);
   else cancellingJobs.delete(job.id);
-  if (job.type === 'batch-save') state.isSaving = running;
+  if (job.type === 'batch-save') {
+    state.isSaving = running;
+    if (!running && job.id === previewJobId) finishExitSave(job.state === 'completed' && job.saved === job.total);
+  }
   const displayedJob = [...activeJobs.values()].find((item) => item.type === 'metadata-auto-apply') || [...activeJobs.values()].at(-1) || job;
   renderJob(displayedJob);
   const matching = job.type === 'metadata-match'; const lyricsLookup = job.type === 'lyrics-lookup'; const lookup = matching || lyricsLookup;
@@ -1511,11 +1542,35 @@ async function reloadLibrary() {
   renderSortHeaders(); renderSummary();
 }
 
-function applyTheme(theme, persist = true) {
-  document.documentElement.dataset.theme = theme; state.settings.theme = theme;
+const systemTheme = window.matchMedia('(prefers-color-scheme: dark)');
+
+function renderTheme() {
+  const preference = state.settings.theme;
+  const theme = preference === 'system' ? (systemTheme.matches ? 'dark' : 'light') : preference;
+  document.documentElement.dataset.theme = theme;
   const actionLabel = theme === 'light' ? 'Switch to dark mode' : 'Switch to light mode';
-  $('#themeButton').setAttribute('aria-label', actionLabel); $('#themeButton').title = actionLabel;
-  if (persist) guarded(async () => unwrap(await window.musicApp.settings.set({ theme })));
+  $('#themeButton').setAttribute('aria-label', actionLabel);
+  $('#themeButton').title = actionLabel;
+}
+
+function applyTheme(theme) {
+  systemTheme.removeEventListener('change', renderTheme);
+  if (theme === 'system') systemTheme.addEventListener('change', renderTheme);
+  renderTheme();
+  guarded(async () => unwrap(await window.musicApp.app.setTheme(theme)));
+}
+
+async function toggleTheme() {
+  const button = $('#themeButton');
+  if (settingsError) {
+    toast(settingsError.message, 'error');
+    return;
+  }
+  button.disabled = true;
+  const theme = document.documentElement.dataset.theme === 'light' ? 'dark' : 'light';
+  const settings = await guarded(async () => unwrap(await window.musicApp.settings.set({ theme })));
+  if (settings) updateSettings(settings);
+  button.disabled = false;
 }
 
 function renderSortHeaders() {
@@ -1597,8 +1652,76 @@ function clearSessionDisplay(forImport = false) {
   if (!forImport) toast('Current session display cleared. Files and saved metadata were not changed.');
 }
 
+function hasUnsavedChanges() {
+  return state.drafts.size > 0 || state.artworkOperations.size > 0 || Boolean(state.batchArtworkOperation);
+}
+
+async function confirmAction(title, message, action, allowSave = false) {
+  const dialog = $('#confirmDialog');
+  if (dialog.open) return 'cancel';
+  $('#confirmTitle').textContent = title;
+  $('#confirmMessage').textContent = message;
+  $('#confirmAction').textContent = action;
+  $('#saveBeforeExit').hidden = !allowSave;
+  dialog.returnValue = '';
+  const closed = new Promise((resolve) => dialog.addEventListener('close', resolve, { once: true }));
+  dialog.showModal();
+  await closed;
+  return dialog.returnValue;
+}
+
+let exitAfterSave = false;
+
+async function requestClose() {
+  let approved = false;
+  let preview = false;
+  try {
+    const status = await guarded(async () => unwrap(await window.musicApp.app.canClose()));
+    if (state.isSaving || previewPending || status?.writing || $('#applyRename').closest('form').getAttribute('aria-busy') === 'true') {
+      toast('Wait for the current write to finish before quitting.', 'error');
+      return;
+    }
+    const busy = status?.busy || activeJobs.size || jobStarts.size || controlsLocked || importPending || lyricsRequests.size
+      || matchStarting || matchApplying || artworkPending || outputPickerPending;
+    const dirty = hasUnsavedChanges();
+    if (!dirty && !busy && status) {
+      approved = true;
+      return;
+    }
+    const targets = saveSelection();
+    const canSave = dirty && !busy && !document.querySelector('dialog[open]') && targets.hasChanges
+      && !state.batchArtworkOperation && targets.fileIds.length <= MAX_BATCH_SAVE_TRACKS
+      && [...state.drafts.keys(), ...state.artworkOperations.keys()].every((id) => targets.fileIds.includes(id));
+    const message = [
+      dirty ? 'Unsaved metadata and artwork drafts will be discarded.' : '',
+      busy ? 'Active tasks will be cancelled.' : '',
+      !status ? 'The backend is unavailable. Check for unfinished work before quitting.' : ''
+    ].filter(Boolean).join(' ');
+    const choice = await confirmAction('Quit Tagify?', message, dirty ? 'Discard and quit' : 'Quit', canSave);
+    approved = choice === 'confirm' && !state.isSaving;
+    preview = choice === 'save';
+  } finally {
+    await guarded(async () => unwrap(await window.musicApp.app.respondToClose(approved)));
+  }
+  if (preview) {
+    await previewSave();
+    exitAfterSave = $('#previewDialog').open;
+  }
+}
+
+async function finishExitSave(success) {
+  if (!exitAfterSave) return;
+  exitAfterSave = false;
+  if (!success || hasUnsavedChanges()) return;
+  const status = await guarded(async () => unwrap(await window.musicApp.app.canClose()));
+  if (status && !status.busy && !status.writing && !hasUnsavedChanges()) {
+    await window.musicApp.app.quitAfterSave();
+  }
+}
+
 function requestSessionClear() {
-  if (state.drafts.size || state.artworkOperations.size || state.batchArtworkOperation) {
+  if (hasUnsavedChanges() || activeJobs.size || logRows || state.issues.length) {
+    $('#clearSessionMessage').textContent = 'This clears the library view, activity log and issues, and discards unsaved metadata and artwork drafts.';
     const dialog = $('#clearSessionDialog');
     dialog.returnValue = '';
     dialog.showModal();
@@ -1812,21 +1935,40 @@ function bindEvents() {
     table.viewport.scrollTop = 0;
     renderSummary();
   });
-  $('#themeButton').addEventListener('click', () => applyTheme(state.settings.theme === 'light' ? 'dark' : 'light'));
+  $('#themeButton').addEventListener('click', toggleTheme);
   for (const picker of $$('#outputFolderButton, [data-output-picker]')) picker.addEventListener('click', chooseOutputFolder);
   for (const tab of $$('[data-settings-tab]')) tab.addEventListener('click', () => selectSettingsPage(tab.dataset.settingsTab));
+  $('#clearCache').addEventListener('click', clearCache);
+  $('#diagnosticsButton').addEventListener('click', showDiagnostics);
+  $('#aboutDiagnostics').addEventListener('click', showDiagnostics);
+  $('#copyDiagnostics').addEventListener('click', async () => {
+    const copied = await guarded(async () => {
+      await window.musicApp.system.copyText(diagnosticSummary);
+      return true;
+    });
+    if (copied) toast('Diagnostics copied.', 'success');
+  });
+  $('#whatsNew').addEventListener('click', showChangelog);
+  $('#helpButton').addEventListener('click', () => showInfo('Help', window.musicApp.documentation.help));
+  $('#aboutButton').addEventListener('click', () => $('#aboutDialog').showModal());
+  $('#openRepository').addEventListener('click', () => guarded(async () => unwrap(await window.musicApp.app.openRepository())));
   $('#settingsButton').addEventListener('click', () => {
     selectSettingsPage('library');
-    $('#confirmImportSetting').checked = state.settings.confirmImport !== false;
-    $('#recursiveSetting').checked = state.settings.recursiveImport; $('#acoustIdKey').value = ''; $('#discogsToken').value = ''; $('#fpcalcPath').value = state.settings.fpcalcPath || '';
-    for (const name of ['enableLyricsLookup', 'preferSyncedLyrics', 'preserveExistingLyrics', 'exportLrcSidecar', 'requireLyricsReview']) $(`#${name}`).checked = state.settings[name] !== false;
+    populateSettings();
     $('#settingsDialog').showModal();
+    if (settingsError) {
+      selectSettingsPage('application');
+      toast(settingsError.message, 'error');
+    }
   });
+  $('#openDataDirectory').addEventListener('click', () => guarded(async () => unwrap(await window.musicApp.app.openDataDirectory())));
+  $('#resetSettings').addEventListener('click', resetSettings);
   $('#saveSettings').addEventListener('click', saveSettings); $('#saveButton').addEventListener('click', () => previewSave());
   $('#artworkButton').addEventListener('click', () => state.selectedIds.size > 1 ? stageBatchArtwork() : stageArtwork()); $('#replaceArtwork').addEventListener('click', stageArtwork); $('#removeArtwork').addEventListener('click', removeArtwork);
   $('#batchButton').addEventListener('click', openBatchDialog);
   ['Artist', 'Album', 'Genre', 'Date'].forEach((name) => $(`#batch${name}Mode`).addEventListener('change', (event) => { const input = $(`#batch${name}Value`); input.disabled = event.target.value !== 'REPLACE'; input.placeholder = event.target.value === 'CLEAR' ? '(will clear field)' : ''; }));
   $('#batchArtworkReplace').addEventListener('click', stageBatchArtwork); $('#batchArtworkRemove').addEventListener('click', removeBatchArtwork);
+  $('#previewDialog').addEventListener('close', () => { exitAfterSave = false; });
   $('#previewBatch').addEventListener('click', () => previewSave(true)); $('#confirmSave').addEventListener('click', confirmPreview);
   $('#cancelJob').addEventListener('click', async () => {
     const job = state.currentJob;
@@ -1843,8 +1985,14 @@ function bindEvents() {
   $('#searchMatches').addEventListener('click', searchMatches); $('#fingerprintMatch').addEventListener('click', fingerprintMatch); $('#applyMatch').addEventListener('click', applyMatch); $('#applyReviewedMatches').addEventListener('click', applyReviewedMatches);
   $('#searchLyrics').addEventListener('click', () => searchLyrics());
   $('#reviewLyrics').addEventListener('click', openLyricsReview);
-  $('#keepExistingLyrics').addEventListener('click', () => {
-    if (!state.activeId) return; const record = getRecord(state.activeId);
+  $('#keepExistingLyrics').addEventListener('click', async () => {
+    const id = state.activeId;
+    if (!id) return;
+    const draft = state.drafts.get(id);
+    if (draft && ('lyrics' in draft || 'syncedLyrics' in draft) &&
+      await confirmAction('Restore embedded lyrics?', 'This discards pending edits to Plain and Synced lyrics.', 'Restore lyrics') !== 'confirm') return;
+    if (state.activeId !== id) return;
+    const record = getRecord(id);
     setDraftField(state.activeId, 'lyrics', record.metadata?.lyrics || ''); setDraftField(state.activeId, 'syncedLyrics', record.metadata?.syncedLyrics || '');
     const info = lyricsInfo(state.activeId); info.status = 'found'; info.source = 'Embedded'; info.reason = 'Existing embedded lyrics will be kept.'; info.reviewing = false;
     fillEditor(record); toast('Existing embedded lyrics kept.');
@@ -1907,7 +2055,11 @@ function bindEvents() {
     try { await window.musicApp.system.copyText(details.trimEnd()); toast('Technical information copied.'); }
     catch { toast('Clipboard access is unavailable.', 'error'); }
   });
-  $('#clearLogs').addEventListener('click', () => { clearLogDisplay(); toast('Activity log cleared.'); });
+  $('#clearLogs').addEventListener('click', async () => {
+    if (logRows && await confirmAction('Clear activity log?', 'This removes the displayed log entries.', 'Clear log') !== 'confirm') return;
+    clearLogDisplay();
+    toast('Activity log cleared.');
+  });
   $('#activityButton').addEventListener('click', () => setActivityExpanded($('#activityPanel').hidden));
   $('#collapseActivity').addEventListener('click', () => {
     setActivityExpanded(false);
@@ -1944,10 +2096,116 @@ function bindEvents() {
   });
 }
 
+async function clearCache() {
+  if (await confirmAction('Clear cache?', 'Remove grid thumbnails, cached provider and lyrics searches, and the SQLite scan cache. The current library, drafts, staged artwork, settings and audit history are kept.', 'Clear cache') !== 'confirm') return;
+  if (table.artwork.loading || activeJobs.size || jobStarts.size || controlsLocked || state.isSaving) {
+    toast('Wait for active tasks to finish before clearing the cache.', 'error');
+    return;
+  }
+  const form = $('#settingsDialog form');
+  setDialogPending(form, true);
+  const result = await guarded(async () => unwrap(await window.musicApp.app.clearCache()));
+  setDialogPending(form, false);
+  if (!result) return;
+  table.artwork.cache.clear();
+  table.renderRows(true);
+  toast(`Cache cleared. Removed ${result.records} cached library records.`, 'success');
+}
+
+let diagnosticSummary = '';
+
+async function showDiagnostics() {
+  const data = await guarded(async () => unwrap(await window.musicApp.app.diagnostics()));
+  if (!data || !application) return;
+  const configured = (value) => value == null ? 'Unverified' : value ? 'Configured' : 'Unavailable';
+  const availability = (value) => value == null ? 'Unverified' : value ? 'Available' : 'Unavailable';
+  const worker = data.worker;
+  const summary = [
+    `${application.name} v${application.version} · ${application.identifier}`,
+    `${data.platform} · ${data.architecture} · Tauri ${application.runtime}`,
+    `Backend · Available`,
+    `Metadata worker · ${availability(worker.ready)}${worker.version ? ' · v' + worker.version : ''}`,
+    `Mutagen · ${worker.mutagen || 'Unavailable'}`,
+    `fpcalc · ${availability(data.fpcalc)}`,
+    `Discogs · ${configured(data.discogs)}`,
+    `AcoustID · ${configured(data.acoustId)}`,
+    'MusicBrainz, iTunes, Deezer and LRCLIB · No credentials required',
+    'Provider connections · Unverified',
+    `Recent issues · ${state.issues.length}`
+  ];
+  diagnosticSummary = summary.join('\n');
+  showInfo('Diagnostics', diagnosticSummary);
+  const path = document.createElement('p');
+  path.textContent = `Application data directory (local only) · ${data.dataDir}`;
+  $('#infoContent').append(path);
+  $('#copyDiagnostics').hidden = false;
+}
+
+function showInfo(title, text) {
+  const content = $('#infoContent');
+  content.replaceChildren();
+  for (const line of text.split('\n')) {
+    if (!line.trim()) continue;
+    const heading = line.startsWith('### ');
+    const paragraph = document.createElement(heading ? 'h3' : 'p');
+    paragraph.textContent = line.replace(/^### /, '').replaceAll('**', '');
+    content.append(paragraph);
+  }
+  $('#infoTitle').textContent = title;
+  $('#copyDiagnostics').hidden = true;
+  $('#infoDialog').showModal();
+  content.scrollTop = 0;
+}
+
+function showChangelog() {
+  const releases = [...window.musicApp.documentation.releases];
+  const current = releases.findIndex((entry) => entry.version === application?.version);
+  if (current > 0) releases.unshift(...releases.splice(current, 1));
+  const text = releases.map(({ version, date, body }) =>
+    `### v${version}${date ? ' · ' + date : ''}\n${body}`).join('\n');
+  showInfo('What’s New', text);
+}
+
+function populateSettings() {
+  $('#themeSetting').value = state.settings.theme;
+  $('#confirmImportSetting').checked = state.settings.confirmImport !== false;
+  $('#recursiveSetting').checked = state.settings.recursiveImport; $('#acoustIdKey').value = ''; $('#discogsToken').value = ''; $('#fpcalcPath').value = state.settings.fpcalcPath || '';
+  for (const name of ['enableLyricsLookup', 'preferSyncedLyrics', 'preserveExistingLyrics', 'exportLrcSidecar', 'requireLyricsReview']) $(`#${name}`).checked = state.settings[name] !== false;
+}
+
+async function resetSettings() {
+  if (settingsError) {
+    toast(settingsError.message, 'error');
+    return;
+  }
+  if (await confirmAction('Restore default settings?', 'Reset appearance, library and lyrics preferences. Provider credentials, fpcalc, your library, drafts and Output Folder are kept.', 'Restore defaults') !== 'confirm') return;
+  const form = $('#settingsDialog form');
+  setDialogPending(form, true);
+  const settings = await guarded(async () => unwrap(await window.musicApp.settings.reset()));
+  setDialogPending(form, false);
+  if (!settings) return;
+  updateSettings(settings);
+  populateSettings();
+  toast('Default settings restored.', 'success');
+}
+
+function updateSettings(settings) {
+  settingsError = null;
+  state.settings = settings;
+  applyTheme(settings.theme);
+  const record = getRecord(state.activeId);
+  if (record) renderLyrics(record);
+}
+
 async function saveSettings() {
   const form = $('#settingsDialog form');
   if ($('#saveSettings').disabled) return;
+  if (settingsError) {
+    toast(settingsError.message, 'error');
+    return;
+  }
   const patch = {
+    theme: $('#themeSetting').value,
     recursiveImport: $('#recursiveSetting').checked,
     confirmImport: $('#confirmImportSetting').checked,
     fpcalcPath: $('#fpcalcPath').value
@@ -1959,10 +2217,8 @@ async function saveSettings() {
   const settings = await guarded(async () => unwrap(await window.musicApp.settings.set(patch)));
   setDialogPending(form, false);
   if (!settings) { $('#saveSettings').focus(); return; }
-  state.settings = { ...state.settings, ...settings, theme: state.settings.theme };
+  updateSettings(settings);
   $('#settingsDialog').close();
-  const record = getRecord(state.activeId);
-  if (record) renderLyrics(record);
   toast('Settings saved.', 'success');
 }
 
@@ -1975,14 +2231,35 @@ async function initialize() {
     receivedWorkerStatus = true;
     renderWorkerStatus(worker);
   });
+  window.musicApp.app.onCloseRequested(requestClose);
   const status = await guarded(async () => unwrap(await window.musicApp.app.status()));
   if (status) {
-    state.settings = status.settings;
+    application = status.application;
+    if (application) {
+      $('#appVersion').textContent = `v${application.version}`;
+      $('#aboutName').textContent = `${application.name} v${application.version}`;
+      $('#aboutDescription').textContent = application.description;
+      const release = window.musicApp.documentation.releases.find((entry) => entry.version === application.version);
+      if (release?.date) {
+        $('#aboutRelease').textContent = `Released ${release.date}`;
+        $('#aboutRelease').hidden = false;
+      }
+      $('#aboutAuthor').textContent = `Developed by ${application.author}`;
+      $('#aboutLicense').textContent = `License: ${application.license}`;
+      $('#aboutCopyright').textContent = application.copyright;
+    }
+    if (status.settings) state.settings = status.settings;
+    settingsError = status.settingsError;
+    if (settingsError) {
+      state.settings = { theme: 'dark', confirmImport: true, enableLyricsLookup: false };
+      issue(status.settingsError.message, status.settingsError.code);
+      toast(status.settingsError.message, 'error');
+    }
     state.outputFolder = status.outputFolder || '';
     renderOutputFolder();
   }
   if (!receivedWorkerStatus) renderWorkerStatus(status?.worker || { ready: false });
-  applyTheme(state.settings.theme === 'light' ? 'light' : 'dark', false);
+  applyTheme(state.settings.theme);
   document.documentElement.classList.remove('initializing');
   bindEvents();
   await reloadLibrary();
