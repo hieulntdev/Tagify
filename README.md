@@ -2,7 +2,7 @@
 
 A local-first Tauri v2 desktop utility for reviewing and editing audio metadata. It uses the system WebView, an HTML/CSS/JavaScript frontend, and a Python/Mutagen worker. MusicBrainz, iTunes, Deezer, optional Discogs, and AcoustID fingerprint results are suggestion sources only. Changes reach audio files only through the explicit Preview & Save flow.
 
-Tagify 1.1.0 targets macOS 13.5 or later on Apple Silicon and Intel, and Windows x64 with WebView2.
+Tagify 1.2.0 targets macOS 13.5 or later on Apple Silicon and Intel, and Windows x64 with WebView2.
 
 - `src/renderer` contains the UI and browser state.
 - `src/tauri/bridge.js` connects `window.musicApp` to Tauri commands and events.
@@ -17,7 +17,9 @@ Tagify 1.1.0 targets macOS 13.5 or later on Apple Silicon and Intel, and Windows
 - **Manual Match Review** supports 1–50 tracks. Choose candidates and fields individually, then use **Apply Current to Draft** or **Apply Reviewed to Draft**.
 - **Auto Apply Best Match** supports 1–500 checked tracks. It checks track identity and version, then ranks eligible candidates by valid field count, latest release date, Match Score, and stable candidate identity. Jobs shows the counts, Logs shows the winner and applied fields, and Issues records tracks that need attention. Edits made during the batch take priority for that track.
 - Searches run asynchronously with bounded concurrency. Provider timeouts, rate limits, and unavailable credentials are isolated per provider and per track.
-- **Metadata Match Review** keeps a separate Pending, Searching, Matched, No Match, Failed, or Cancelled state for every track. Candidates retain their source provenance and are scored on a 0–100 application match scale.
+- **Metadata Match Review** keeps a separate Pending, Searching, Matched, No Match, Skip, Failed, or Cancelled state for every track. Candidates retain their source provenance and are scored on a 0–100 application match scale.
+- Both modes skip searches for tracks with Title, Artist, Album and Year in the source metadata. Candidates must match at least two of Title, Artist, Album, Year, Genre and Track number. Vietnamese names can match across accented and unaccented spellings.
+- After a match job finishes, **All tracks** shows only tracks marked **No Match Found**. Check **Show all imported tracks** to see the entire library.
 - Both modes update in-memory drafts. Use **Preview & Save** and a safe Output Folder to create verified copies, up to 50 checked tracks at a time.
 - MusicBrainz, iTunes, and Deezer metadata search work without credentials. Discogs is reported as unavailable until a token is saved in Settings. AcoustID remains an explicit fingerprint action and requires its own key plus Chromaprint.
 

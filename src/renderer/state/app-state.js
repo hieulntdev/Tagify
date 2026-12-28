@@ -1,5 +1,5 @@
 import { sortRecords } from './sort-records.mjs';
-import { recordMatchesStatusFilter } from './record-status.mjs';
+import { canSelectTrack, recordMatchesStatusFilter } from './record-status.mjs';
 
 export const DEFAULT_SORT = Object.freeze({ column: 'default', direction: 'asc' });
 export const DEFAULT_PAGE_SIZE = 50;
@@ -17,6 +17,7 @@ export const state = {
   search: '',
   listFilter: '',
   statusFilter: 'all',
+  allTracksMode: 'incomplete',
   sort: { ...DEFAULT_SORT },
   currentPage: 1,
   pageSize: DEFAULT_PAGE_SIZE,
@@ -143,10 +144,14 @@ export function applyMatchDraft(proposal, snapshot, { cancelled, saving } = {}) 
   return { appliedFields };
 }
 
+export function matchesCurrentStatus(record) {
+  return recordMatchesStatusFilter(record, state.statusFilter, isDirty(record.fileId, record), state.allTracksMode);
+}
+
 export function filteredRecords() {
   const queries = [state.search, state.listFilter].map((value) => value.trim().toLocaleLowerCase()).filter(Boolean);
   const records = state.records.filter((record) => {
-    if (!recordMatchesStatusFilter(record, state.statusFilter, isDirty(record.fileId, record))) return false;
+    if (!matchesCurrentStatus(record)) return false;
     if (!queries.length) return true;
     const metadata = metadataFor(record.fileId, record);
     const values = [metadata.title, metadata.artist, metadata.album, metadata.genre, record.absolutePath].flat()
@@ -182,6 +187,7 @@ export function pagedRecords(records = filteredRecords()) {
 export function replaceRecord(record, clearDraft = true, reveal = true) {
   if (reveal) state.hiddenRecordIds.delete(record.fileId);
   if (state.hiddenRecordIds.has(record.fileId)) return;
+  if (!canSelectTrack(record)) state.selectedIds.delete(record.fileId);
   const index = state.records.findIndex((item) => item.fileId === record.fileId);
   if (index >= 0) state.records.splice(index, 1, record);
   else state.records.push(record);

@@ -15,7 +15,7 @@ test('auto batch stages independent drafts over IPC, handles conflicts and cance
   const sandbox = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'tagify-auto-match-')));
   t.after(() => fs.rmSync(sandbox, { recursive: true, force: true }));
   const profile = path.join(sandbox, 'data');
-  const originals = Array.from({ length: 123 }, (_, i) => path.join(sandbox, 'track-' + i + '.flac'));
+  const originals = Array.from({ length: 124 }, (_, i) => path.join(sandbox, 'track-' + i + '.flac'));
   for (const file of originals) fs.writeFileSync(file, 'source fixture');
   const actions = path.join(sandbox, 'worker-actions');
   const child = spawn(process.execPath, [
@@ -89,6 +89,7 @@ test('auto batch stages independent drafts over IPC, handles conflicts and cance
   assert.deepEqual(editor.state.drafts.get(ids[0]), { comment: 'Edited while searching' });
   assert.equal(editor.state.drafts.has(ids[120]), false);
   assert.equal(editor.getRecord(ids[120]).status.matchStatus, 'no-match');
+  assert.equal(editor.getRecord(ids[120]).status.matchError, null);
   for (const id of ids.slice(1, 120)) {
     assert.deepEqual(editor.state.drafts.get(id), {
       album: 'Fixture release', date: '2024-06-20', trackNumber: '2', trackTotal: '8', discNumber: '1', discTotal: '1'
@@ -100,9 +101,23 @@ test('auto batch stages independent drafts over IPC, handles conflicts and cance
   assert.equal(applied.item.result.selection.candidateId, 'winner');
   assert.equal(applied.item.result.providerErrors[0].source, 'Deezer');
   assert.ok(applied.item.result.appliedFields.includes('album'));
+  editor.state.statusFilter = 'dirty';
+  assert.equal(editor.filteredRecords().length, 120);
+  editor.state.statusFilter = 'error';
+  assert.deepEqual(editor.filteredRecords(), []);
+  editor.state.statusFilter = 'all';
+  editor.state.allTracksMode = 'no-match';
+  assert.deepEqual(editor.filteredRecords().map(record => record.fileId), [ids[120]]);
+
+  snapshots.set(ids[1], editor.matchDraftSnapshot(ids[1]));
+  const retry = await invoke('match:batch-start', { fileIds: [ids[1]], mode: 'auto-apply' });
+  const unchanged = await waitFor('jobs:progress', job => job.id === retry.id && job.item?.result?.reason === 'NO_CHANGES');
+  assert.equal(unchanged.item.result.providerErrors[0].source, 'Deezer');
+  await waitFor('jobs:progress', job => job.id === retry.id && job.state === 'completed');
+  assert.equal(editor.getRecord(ids[1]).status.matchError, null);
 
   acknowledge = [];
-  const cancelled = await invoke('match:batch-start', { fileIds: ids.slice(121), mode: 'auto-apply' });
+  const cancelled = await invoke('match:batch-start', { fileIds: ids.slice(121, 123), mode: 'auto-apply' });
   await waitFor('jobs:progress', (job) => job.id === cancelled.id && job.state === 'running');
   cancelling = true;
   await invoke('jobs:cancel', { jobId: cancelled.id });
@@ -112,6 +127,18 @@ test('auto batch stages independent drafts over IPC, handles conflicts and cance
   assert.equal(cancelledResult.cancelled, 2);
   assert.ok(ids.slice(121).every((id) => !editor.state.drafts.has(id)));
 
+  const completeId = ids[123];
+  const original = structuredClone(editor.getRecord(completeId).metadata);
+  for (const mode of ['auto-apply', 'manual']) {
+    const batch = await invoke('match:batch-start', { fileIds: [completeId], mode });
+    const done = await waitFor('jobs:progress', (job) => job.id === batch.id && job.state === 'completed');
+    assert.deepEqual([done.skipped, done.noMatch, done.failed], [1, 0, 0]);
+    assert.equal(editor.getRecord(completeId).status.matchStatus, 'skip');
+    assert.deepEqual(editor.getRecord(completeId).metadata, original);
+    assert.equal(editor.state.drafts.has(completeId), false);
+  }
+  assert.equal((await invoke('match:search', { fileId: completeId })).status, 'skip');
+  assert.equal((await invoke('match:fingerprint', { fileId: completeId })).fingerprintGenerated, false);
   const manual = await invoke('match:batch-start', { fileIds: ids.slice(1, 3) });
   const manualResult = await waitFor('jobs:progress', (job) => job.id === manual.id && job.state === 'completed');
   assert.equal(manualResult.matched, 2);
@@ -119,7 +146,7 @@ test('auto batch stages independent drafts over IPC, handles conflicts and cance
   assert.equal(manualResult.itemStatuses[ids[1]], 'matched');
   const { gridStatus } = await import('../../src/renderer/state/sort-records.mjs');
   const id = ids[1];
-  assert.equal(editor.getRecord(id).status.matchError.code, 'MATCH_PROVIDER_PARTIAL_FAILURE');
+  assert.equal(editor.getRecord(id).status.matchError, null);
   editor.setDraftField(id, 'title', 'Reviewed title');
   const reviewed = await invoke('metadata:mark-reviewed', { fileId: id });
   assert.equal(reviewed.status.matchError, null);

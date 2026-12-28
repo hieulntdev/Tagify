@@ -22,7 +22,9 @@ if (require.main === module) {
         durationSeconds: 180,
         fileSize: fs.statSync(absolutePath).size,
         modifiedTimeNs: '123',
-        metadata: {
+        metadata: index === 123 ? {
+          title: 'Complete', artist: ['Artist'], album: 'Album', date: '2015/10/2'
+        } : {
           title: index === 120 ? 'Different' : index > 120 ? 'Cancel' : 'Song',
           artist: ['Artist'], album: '', genre: ['Original genre'], comment: 'Keep this'
         },
@@ -38,6 +40,7 @@ if (require.main === module) {
   childProcess.spawn = (program, args, options) => spawn(program, [__filename, ...args], options);
   globalThis.fetch = async (url) => {
     const parsed = new URL(url);
+    if (parsed.href.includes('Complete')) throw new Error('Complete tracks must not reach providers');
     if (parsed.hostname === 'itunes.apple.com') {
       const term = parsed.searchParams.get('term');
       return Response.json({ results: term.startsWith('Song ') ? [{

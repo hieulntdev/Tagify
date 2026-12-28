@@ -40,9 +40,13 @@
           <div class="filter-chips" id="filterChips" role="group" aria-label="Status filters">
             <button class="chip selected" data-filter="all" aria-pressed="true">All tracks <span class="filter-count" id="allCount">0</span></button>
             <button class="chip" data-filter="dirty" aria-pressed="false">Modified <span class="filter-count" id="dirtyCount">0</span></button>
+            <button class="chip" data-filter="skip" aria-pressed="false">Skipped <span class="filter-count" id="librarySkippedCount">0</span></button>
             <button class="chip" data-filter="conflict" aria-pressed="false">Conflicts <span class="filter-count" id="conflictCount">0</span></button>
             <button class="chip" data-filter="error" aria-pressed="false">Errors <span class="filter-count" id="errorCount">0</span></button>
             <button class="chip" data-filter="done" aria-pressed="false">Completed <span class="filter-count" id="doneCount">0</span></button>
+            <label class="checkbox-row" id="showImportedOption" hidden>
+              <input type="checkbox" id="showImportedTracks">Show all imported tracks
+            </label>
           </div>
           <div class="toolbar" role="group" aria-label="Selection actions">
             <span class="muted selection-count" id="librarySelection">0 checked</span>
@@ -96,14 +100,13 @@
         </nav>
       </section>
 
-      <header class="inspector-bar">
+      <header class="inspector-bar" hidden>
         <div class="inline-row"><h2 id="inspectorHeading">Track inspector</h2><span class="muted" id="inspectorFilename"></span></div>
-        <button type="button" class="icon-button" id="toggleInspector" aria-label="Collapse inspector" aria-controls="editorPanel" aria-expanded="true" title="Collapse inspector"><span data-icon="down" aria-hidden="true"></span></button>
+        <button type="button" class="icon-button collapse-button" id="toggleInspector" aria-label="Expand inspector" aria-controls="editorPanel" aria-expanded="false" title="Expand inspector"><span data-icon="down" aria-hidden="true"></span></button>
       </header>
-      <section class="editor-panel" id="editorPanel" aria-labelledby="inspectorHeading">
+      <section class="editor-panel" id="editorPanel" aria-labelledby="inspectorHeading" hidden>
         <div class="inspector-identity">
-          <span class="muted" id="inspectorPlaceholder">Track details</span>
-              <div class="inspector-track" id="inspectorTrack" hidden>
+              <div class="inspector-track" id="inspectorTrack">
                 <div class="artwork-preview" id="artworkPreview"></div>
                 <div class="inspector-track-info">
                   <h2 id="inspectorTitle"></h2>
@@ -111,10 +114,10 @@
                   <span id="inspectorStatus"></span>
                 </div>
               </div>
-              <section class="technical-summary" id="technicalSummary" hidden><div class="subsection-header"><h2>Audio summary</h2><button class="button micro" id="copyTechnical" aria-label="Copy audio summary" title="Copy audio summary"><span data-icon="copy" aria-hidden="true"></span></button></div><p id="technicalLine"></p><p id="fileLine"></p></section>
+              <section class="technical-summary" id="technicalSummary"><div class="subsection-header"><h2>Audio summary</h2><button class="button micro" id="copyTechnical" aria-label="Copy audio summary" title="Copy audio summary"><span data-icon="copy" aria-hidden="true"></span></button></div><p id="technicalLine"></p><p id="fileLine"></p></section>
         </div>
         <div class="inspector-editor">
-            <div class="tabs" id="editorTabs" role="tablist" aria-label="Metadata sections" hidden>
+            <div class="tabs" id="editorTabs" role="tablist" aria-label="Metadata sections">
               <button class="tab selected" data-tab="basic" id="basicTab" role="tab" aria-controls="basicPage" aria-selected="true">Basic</button>
               <button class="tab" data-tab="album" id="albumTab" role="tab" aria-controls="albumPage" aria-selected="false" tabindex="-1">Album</button>
               <button class="tab" data-tab="extended" id="extendedTab" role="tab" aria-controls="extendedPage" aria-selected="false" tabindex="-1">Extended</button>
@@ -123,12 +126,7 @@
               <button class="tab" data-tab="technical" id="technicalTab" role="tab" aria-controls="technicalPage" aria-selected="false" tabindex="-1">Technical</button>
             </div>
             <div class="editor-scroll" id="editorScroll" role="region" aria-label="Metadata fields" tabindex="0">
-              <div class="editor-empty" id="editorEmpty">
-                <span class="empty-icon"><span data-icon="album" aria-hidden="true"></span></span>
-                <h2>No track selected</h2>
-                <p>Select a track to inspect and edit its metadata.</p>
-              </div>
-              <form id="metadataForm" hidden>
+              <form id="metadataForm">
                 <p class="read-only-notice" id="readOnlyNotice" hidden></p>
                 <section class="tab-page selected" data-page="basic" id="basicPage" role="tabpanel" aria-labelledby="basicTab">
                   <div class="edit-fields">
@@ -195,7 +193,13 @@
           <div class="activity-tabs"><div role="group" aria-label="Activity views"><button class="activity-tab selected" data-activity="jobs" aria-pressed="true"><span data-icon="job" aria-hidden="true"></span>Jobs <span id="jobBadge">(0)</span></button><button class="activity-tab" data-activity="logs" aria-pressed="false"><span data-icon="log" aria-hidden="true"></span>Logs</button><button class="activity-tab" data-activity="issues" aria-pressed="false"><span data-icon="issue" aria-hidden="true"></span>Issues <span id="issueBadge">(0)</span></button></div><button class="icon-button collapse-button" id="collapseActivity" type="button" aria-label="Collapse activity panel" aria-controls="activityPanel" title="Collapse activity panel"><span data-icon="down" aria-hidden="true"></span></button></div>
           <div class="activity-content" id="activityContent">
             <section class="activity-page selected" data-activity-page="jobs">
-              <div class="job-status"><div class="job-main"><div class="status-row"><strong id="jobTitle">Ready</strong><span id="jobProgressText">0 / 0 tracks</span></div><progress id="jobProgress" max="100" value="0" aria-label="Current job progress"></progress><div class="status-row muted"><span id="jobCurrent">No active operation.</span><span id="jobTiming"></span></div></div><button class="button destructive" id="cancelJob" disabled><span data-icon="close" aria-hidden="true"></span>Cancel Pending</button><div class="result-counters"><div><span class="status-dot saved"></span><small id="savedLabel">Saved</small><strong id="savedCount">0</strong></div><div><span class="status-dot skipped"></span><small id="skippedLabel">Skipped</small><strong id="skippedCount">0</strong></div><div id="autoApplySkipped" hidden><span class="status-dot skipped"></span><small>Skipped</small><strong id="autoApplySkippedCount">0</strong></div><div><span class="status-dot failed"></span><small>Failed</small><strong id="failedCount">0</strong></div><div><span class="status-dot conflict"></span><small id="conflictLabel">Conflict</small><strong id="jobConflictCount">0</strong></div></div></div>
+              <div class="job-status"><div class="job-main"><div class="status-row"><strong id="jobTitle">Ready</strong><span id="jobProgressText">0 / 0 tracks</span></div><progress id="jobProgress" max="100" value="0" aria-label="Current job progress"></progress><div class="status-row muted"><span id="jobCurrent">No active operation.</span><span id="jobTiming"></span></div></div><button class="button destructive" id="cancelJob" disabled><span data-icon="close" aria-hidden="true"></span>Cancel Pending</button><div class="result-counters">
+                <div><span class="status-dot saved"></span><small id="savedLabel">Saved</small><strong id="savedCount">0</strong></div>
+                <div id="noMatchCounter" hidden><span class="status-dot skipped"></span><small id="noMatchLabel">Not Found</small><strong id="noMatchCount">0</strong></div>
+                <div id="skippedCounter"><span class="status-dot skipped"></span><small>Skipped</small><strong id="skippedCount">0</strong></div>
+                <div><span class="status-dot failed"></span><small>Failed</small><strong id="failedCount">0</strong></div>
+                <div><span class="status-dot conflict"></span><small id="conflictLabel">Conflict</small><strong id="jobConflictCount">0</strong></div>
+              </div></div>
             </section>
             <section class="activity-page" data-activity-page="logs"><div class="log-toolbar"><span>Activity Log</span><button class="button micro" id="clearLogs"><span data-icon="trash" aria-hidden="true"></span>Clear Logs</button></div><div class="log-viewport" id="logViewport" role="log" aria-live="polite"><p class="muted">No activity yet.</p></div></section>
             <section class="activity-page" data-activity-page="issues"><div class="issue-list" id="issueList"><p class="muted">No issues.</p></div></section>
@@ -207,7 +211,7 @@
       <div class="footer-group">
         <span id="workspaceStatus" role="status"><span>Starting metadata worker…</span></span>
         <span class="footer-detail" id="currentOperation" hidden></span>
-        <span class="footer-detail" id="appVersion">v1.1.0</span>
+        <span class="footer-detail" id="appVersion">v1.2.0</span>
       </div>
       <div class="footer-group">
         <span class="output-folder-error" id="outputFolderError" hidden>Choose an output folder before saving.</span>

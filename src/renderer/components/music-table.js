@@ -1,5 +1,5 @@
-import { DEFAULT_PAGE_SIZE, isDirty, metadataFor, state } from '../state/app-state.js';
-import { recordStatus } from '../state/record-status.mjs';
+import { DEFAULT_PAGE_SIZE, getRecord, isDirty, metadataFor, state } from '../state/app-state.js';
+import { canSelectTrack, recordStatus } from '../state/record-status.mjs';
 import { filenameFor, gridStatus, gridTitle, gridTrackNumber } from '../state/sort-records.mjs';
 import { icon } from './icons.js';
 import { GridArtwork } from './grid-artwork.mjs';
@@ -9,7 +9,7 @@ export const COLUMN_DEFINITIONS = Object.freeze([
   { key: 'title', className: 'title-cell', minWidth: 96, defaultWidth: 185, alignment: 'left', resizable: true },
   { key: 'artist', className: 'artist-cell', minWidth: 88, defaultWidth: 124, alignment: 'left', resizable: true },
   { key: 'album', className: 'album-cell', minWidth: 96, defaultWidth: 119, alignment: 'left', resizable: true },
-  { key: 'status', className: 'status-cell', minWidth: 86, defaultWidth: 105, alignment: 'left', resizable: true },
+  { key: 'status', className: 'status-cell', minWidth: 86, defaultWidth: 138, alignment: 'left', resizable: true },
   { key: 'duration', className: 'duration-cell', minWidth: 65, defaultWidth: 67, alignment: 'left', resizable: true },
   { key: 'year', className: 'year-cell', minWidth: 58, defaultWidth: 58, alignment: 'left', resizable: true },
   { key: 'genre', className: 'genre-cell', minWidth: 72, defaultWidth: 100, alignment: 'left', resizable: true },
@@ -85,6 +85,7 @@ export class MusicTable {
       fileId = row.dataset.id;
       opener = control;
       if (opener.matches('.row-menu-button')) opener.setAttribute('aria-expanded', 'true');
+      menu.querySelector('[data-action="select"]').disabled = !canSelectTrack(getRecord(fileId));
       document.getElementById('trackMenuSelectLabel').textContent =
         state.selectedIds.has(fileId) ? 'Deselect track' : 'Select track';
       menu.hidden = false;
@@ -308,6 +309,7 @@ export class MusicTable {
     row.setAttribute('aria-selected', String(state.selectedIds.has(record.fileId)));
     const selectCell = document.createElement('div'); selectCell.className = 'cell select-cell'; selectCell.role = 'cell';
     const checkbox = document.createElement('input'); checkbox.type = 'checkbox'; checkbox.checked = state.selectedIds.has(record.fileId); checkbox.setAttribute('aria-label', `Select ${metadata.title || 'track'}`);
+    checkbox.disabled = !canSelectTrack(record);
     checkbox.addEventListener('click', (event) => {
       event.stopPropagation();
       if (event.shiftKey && this.selectionAnchorId) this.selectRange(record.fileId, checkbox.checked);
@@ -377,6 +379,7 @@ export class MusicTable {
   }
 
   toggle(fileId, selected) {
+    if (selected && !canSelectTrack(getRecord(fileId))) return;
     if (selected) state.selectedIds.add(fileId); else state.selectedIds.delete(fileId);
     this.selectionAnchorId = fileId;
     this.onSelection();
@@ -385,9 +388,9 @@ export class MusicTable {
   togglePageSelection() {
     // Native checkboxes report checked=true when clicked from a mixed state.
     const clear = this.records.some(({ fileId }) => state.selectedIds.has(fileId));
-    for (const { fileId } of this.records) {
-      if (clear) state.selectedIds.delete(fileId);
-      else state.selectedIds.add(fileId);
+    for (const record of this.records) {
+      if (clear) state.selectedIds.delete(record.fileId);
+      else if (canSelectTrack(record)) state.selectedIds.add(record.fileId);
     }
     this.resetSelectionAnchor();
     this.onSelection();
@@ -400,7 +403,7 @@ export class MusicTable {
     if (replace) state.selectedIds.clear();
     const [from, to] = start <= end ? [start, end] : [end, start];
     for (let index = from; index <= to; index += 1) {
-      if (selected) state.selectedIds.add(this.records[index].fileId);
+      if (selected && canSelectTrack(this.records[index])) state.selectedIds.add(this.records[index].fileId);
       else state.selectedIds.delete(this.records[index].fileId);
     }
     this.onSelection();

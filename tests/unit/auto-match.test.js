@@ -84,6 +84,15 @@ test('rejects a different song, artist, edition, duration or local track ID even
   assert.equal((await best([live, eligible], {}, local, { matchBasis: 'filename', filenameFallback: { queries } })).selection.candidateId, 'live');
 });
 
+test('matches Vietnamese spellings without accents while preserving distinct titles and versions', async () => {
+  const local = { ...record, metadata: { title: 'Đường Về', artist: ['Vũ.'] } };
+  const plain = make('plain', { title: 'Duong Ve', artist: 'Vu' });
+  const wrong = make('wrong', { title: 'Đường Vẽ', artist: 'Vũ.' });
+  const remix = make('remix', { title: 'Duong Ve (Remix)', artist: 'Vu' });
+  assert.equal((await best([plain], {}, local)).selection.candidateId, 'plain');
+  assert.equal(await best([wrong, remix], {}, local), null);
+});
+
 test('counts only stageable artwork and reranks when staging rejects it', async () => {
   const url = 'https://coverartarchive.org/release/release/front-500';
   const coverUrl = () => url;

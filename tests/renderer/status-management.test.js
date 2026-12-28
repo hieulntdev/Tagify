@@ -22,6 +22,7 @@ async function resetState() {
   state.search = '';
   state.listFilter = '';
   state.statusFilter = 'all';
+  state.allTracksMode = 'incomplete';
   state.activeId = null;
   state.isSaving = false;
   state.sort = { ...DEFAULT_SORT };
@@ -69,7 +70,7 @@ test('checked rows take priority over active row and enable single-item batch pr
   await resetState();
 });
 
-test('status aliases and independent error/conflict facets normalize consistently', async () => {
+test('status aliases normalize consistently and errors take priority over conflicts', async () => {
   const { recordMatchesStatusFilter, recordStatus } = await statusModule;
   assert.equal(recordStatus(record('error-string', 'Errors')).error, true);
   assert.equal(recordMatchesStatusFilter(record('conflict-string', 'Conflicts'), 'conflict'), true);
@@ -78,7 +79,33 @@ test('status aliases and independent error/conflict facets normalize consistentl
 
   const overlapping = record('overlap', { matchError: { code: 'NETWORK_ERROR' }, conflict: true });
   assert.equal(recordMatchesStatusFilter(overlapping, 'errors'), true);
-  assert.equal(recordMatchesStatusFilter(overlapping, 'conflicts'), true);
+  assert.equal(recordMatchesStatusFilter(overlapping, 'conflicts'), false);
+});
+
+test('grid and filters agree on a single primary status even with existing drafts and provider warnings', async () => {
+  const { recordMatchesStatusFilter } = await statusModule;
+  const { gridStatus } = await import('../../src/renderer/state/sort-records.mjs');
+  const warning = { code: 'MATCH_PROVIDER_PARTIAL_FAILURE' };
+  const cases = [
+    [{ matchStatus: 'matched', matchError: warning }, true, 'dirty', 'Modified'],
+    [{ matchStatus: 'no-match', matchError: warning }, false, 'no-match', 'No Match Found'],
+    [{ matchStatus: 'no-match' }, true, 'dirty', 'Modified'],
+    [{ matchStatus: 'no-match', readError: { code: 'READ_FAILED' } }, true, 'error', 'Error'],
+    [{ matchStatus: 'failed' }, true, 'error', 'Error'],
+    [{ conflict: true }, true, 'conflict', 'Conflict'],
+    [{ matchStatus: 'skip' }, true, 'dirty', 'Modified'],
+    [{ matchStatus: 'skip' }, false, 'skip', 'Skip'],
+    [{ matchStatus: 'matched' }, false, 'ready', 'Ready'],
+    [{ matchStatus: 'matched', reviewStatus: 'reviewed', saved: true, done: true, outputVerified: true,
+      readError: { code: 'READ_FAILED' } }, true, 'done', 'Completed']
+  ];
+  const filters = ['done', 'error', 'conflict', 'dirty', 'skip', 'no-match', 'ready'];
+  for (const [status, dirty, expected, label] of cases) {
+    const track = record('track', status);
+    assert.equal(gridStatus(track, dirty).label, label);
+    assert.deepEqual(filters.filter(filter => recordMatchesStatusFilter(track, filter, dirty)), [expected]);
+    assert.equal(recordMatchesStatusFilter(track, 'all', dirty, 'no-match'), expected === 'no-match');
+  }
 });
 
 test('All excludes completed records while Done contains only verified workflow completions', async () => {
@@ -97,6 +124,32 @@ test('All excludes completed records while Done contains only verified workflow 
   state.statusFilter = 'dirty';
   state.drafts.set('done', { title: 'Another edit' });
   assert.deepEqual(filteredRecords(), [], 'completed rows never leak into Dirty');
+  await resetState();
+});
+
+test('All tracks after matching shows only unmatched tracks or every import when expanded', async () => {
+  await resetState();
+  const { filteredRecords, state, replaceRecord } = await stateModule;
+  const { gridStatus } = await import('../../src/renderer/state/sort-records.mjs');
+  state.records = [
+    record('ready'), record('matched', { matchStatus: 'matched' }), record('skip', { matchStatus: 'skip' }),
+    record('failed', { matchStatus: 'failed' }), record('unmatched', { matchStatus: 'no-match' }),
+    record('done', { matchStatus: 'matched', reviewStatus: 'reviewed', saved: true, done: true, outputVerified: true })
+  ];
+  state.allTracksMode = 'no-match';
+  assert.deepEqual(filteredRecords().map(item => item.fileId), ['unmatched']);
+  assert.equal(gridStatus(filteredRecords()[0], false).label, 'No Match Found');
+  state.allTracksMode = 'imported';
+  assert.equal(filteredRecords().length, 6);
+  state.search = 'done';
+  assert.deepEqual(filteredRecords().map(item => item.fileId), ['done']);
+  state.search = '';
+  state.statusFilter = 'skip';
+  assert.deepEqual(filteredRecords().map(item => item.fileId), ['skip']);
+  state.statusFilter = 'all';
+  state.allTracksMode = 'no-match';
+  replaceRecord(record('unmatched', { matchStatus: 'matched' }), false);
+  assert.deepEqual(filteredRecords(), []);
   await resetState();
 });
 
@@ -123,6 +176,31 @@ test('Dirty reflects actual unsaved metadata or artwork changes, not Match or Re
 
   state.statusFilter = 'dirty';
   assert.deepEqual(filteredRecords().map((item) => item.fileId).sort(), ['artwork', 'reviewed']);
+  await resetState();
+});
+
+test('skipped tracks are unchecked, unavailable for selection and retain existing drafts', async () => {
+  await resetState();
+  const { state, replaceRecord, setDraftField, metadataFor, filteredRecords, setStatusFilter } = await stateModule;
+  const { canSelectTrack } = await statusModule;
+  const { gridStatus } = await import('../../src/renderer/state/sort-records.mjs');
+  state.records = [record('one'), record('two')];
+  state.selectedIds = new Set(['one', 'two']);
+  setDraftField('one', 'comment', 'Keep');
+  const skipped = record('one', { matchStatus: 'skip', processingStatus: 'skip' });
+  replaceRecord(skipped, false);
+  assert.deepEqual([...state.selectedIds], ['two']);
+  assert.equal(canSelectTrack(skipped), false);
+  assert.equal(gridStatus(skipped, true).label, 'Modified');
+  assert.equal(metadataFor('one').comment, 'Keep');
+  replaceRecord(record('two', { matchStatus: 'no-match' }), false);
+  setStatusFilter('skip');
+  assert.deepEqual(filteredRecords(), []);
+  setStatusFilter('dirty');
+  assert.deepEqual(filteredRecords(), [skipped]);
+  setStatusFilter('skip');
+  replaceRecord(record('one', { matchStatus: 'matched' }), false);
+  assert.deepEqual(filteredRecords(), []);
   await resetState();
 });
 

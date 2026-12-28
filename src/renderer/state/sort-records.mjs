@@ -31,13 +31,18 @@ function dateValue(value) {
   return Number.isFinite(timestamp) ? timestamp : null;
 }
 
+const GRID_STATUSES = {
+  done: { tone: 'done', glyph: 'check', label: 'Completed' },
+  error: { tone: 'error', glyph: 'issue', label: 'Error' },
+  conflict: { tone: 'conflict', glyph: 'conflict', label: 'Conflict' },
+  dirty: { tone: 'dirty', glyph: 'edit', label: 'Modified' },
+  skip: { tone: 'ready', glyph: 'check', label: 'Skip' },
+  'no-match': { tone: 'ready', glyph: 'pending', label: 'No Match Found' },
+  ready: { tone: 'ready', glyph: 'pending', label: 'Ready' }
+};
+
 export function gridStatus(record, dirty) {
-  const status = recordStatus(record, dirty);
-  if (status.done) return { tone: 'done', glyph: 'check', label: 'Completed' };
-  if (status.error) return { tone: 'error', glyph: 'issue', label: 'Error' };
-  if (status.conflict) return { tone: 'conflict', glyph: 'conflict', label: 'Conflict' };
-  if (status.dirty) return { tone: 'dirty', glyph: 'edit', label: 'Modified' };
-  return { tone: 'ready', glyph: 'pending', label: 'Ready' };
+  return GRID_STATUSES[recordStatus(record, dirty).primary];
 }
 
 export function gridTitle(metadata) {

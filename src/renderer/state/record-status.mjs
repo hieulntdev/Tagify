@@ -31,7 +31,8 @@ export function recordStatus(record, dirty = false) {
   );
   const matchStatus = normalizeStatusToken(record?.matchStatus ?? status.matchStatus ?? status.match?.status);
   const reviewStatus = normalizeStatusToken(record?.reviewStatus ?? status.reviewStatus ?? status.review?.status);
-  const error = [status.readError, status.saveError, status.matchError, status.error, status.errors, status.failed, record?.error]
+  const matchError = status.matchError?.code === 'MATCH_PROVIDER_PARTIAL_FAILURE' ? null : status.matchError;
+  const error = [status.readError, status.saveError, matchError, status.error, status.errors, status.failed, record?.error]
     .some(hasValue)
     || ERROR_TOKENS.has(processingStatus)
     || ERROR_TOKENS.has(matchStatus);
@@ -44,9 +45,19 @@ export function recordStatus(record, dirty = false) {
     && matchStatus === 'matched'
     && reviewStatus === 'reviewed';
 
+  let primary = 'ready';
+  if (done) primary = 'done';
+  else if (error) primary = 'error';
+  else if (conflict) primary = 'conflict';
+  else if (dirty) primary = 'dirty';
+  else if (matchStatus === 'skip') primary = 'skip';
+  else if (matchStatus === 'no-match') primary = 'no-match';
+
   return {
+    primary,
     processingStatus,
     matchStatus,
+    skipped: matchStatus === 'skip',
     reviewStatus,
     dirty: Boolean(dirty),
     error,
@@ -55,14 +66,23 @@ export function recordStatus(record, dirty = false) {
   };
 }
 
-export function recordMatchesStatusFilter(record, filter, dirty = false) {
+export function canSelectTrack(record) {
+  return !recordStatus(record).skipped;
+}
+
+export function matchesAllTracks(status, mode) {
+  if (mode === 'imported') return true;
+  if (mode === 'no-match') return status.primary === 'no-match';
+  return !status.done;
+}
+
+export function recordMatchesStatusFilter(record, filter, dirty = false, allTracksMode) {
   const normalizedFilter = normalizeStatusToken(filter);
   const status = recordStatus(record, dirty);
-  if (!normalizedFilter || normalizedFilter === 'all') return !status.done;
-  if (normalizedFilter === 'done') return status.done;
-  if (normalizedFilter === 'dirty') return !status.done && status.dirty;
-  if (normalizedFilter === 'error') return !status.done && status.error;
-  if (normalizedFilter === 'conflict') return !status.done && status.conflict;
+  if (!normalizedFilter || normalizedFilter === 'all') return matchesAllTracks(status, allTracksMode);
+  if (['done', 'dirty', 'skip', 'error', 'conflict', 'no-match', 'ready'].includes(normalizedFilter)) {
+    return status.primary === normalizedFilter;
+  }
   return normalizedFilter === status.processingStatus
     || normalizedFilter === status.matchStatus
     || normalizedFilter === status.reviewStatus;

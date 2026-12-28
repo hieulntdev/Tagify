@@ -8,8 +8,9 @@ const crypto = require('node:crypto');
 const { PythonBridge } = require('./workers/python-bridge');
 const { JobManager } = require('./jobs/job-manager');
 const { MusicBrainzService, candidatesFromAcoustId } = require('./services/musicbrainz.service');
-const { MetadataMatchService, normalizeCandidate, calculateMatchScore, classifyMatchResult } = require('./services/metadata-match.service');
+const { MetadataMatchService, normalizeCandidate, calculateMatchScore, skippedMatch, classifyMatchResult } = require('./services/metadata-match.service');
 const { selectBestMatch } = require('./services/auto-match.service');
+const { matchesTwoFields } = require('./services/match-fields');
 const { LrclibService, validateLrc } = require('./services/lrclib.service');
 const { validateTemplate } = require('./services/rename.service');
 const { buildBatchPatch, changesForPatch } = require('./services/batch-metadata.service');
@@ -34,7 +35,7 @@ const outputFolderSession = new OutputFolderSession();
 const jobs = new JobManager();
 const musicBrainz = new MusicBrainzService();
 const metadataMatcher = new MetadataMatchService({ musicBrainz, getSettings: readSettings });
-const lrclib = new LrclibService({ userAgent: `Tagify/${process.env.MUSIC_METADATA_APP_VERSION || '1.1.0'}` });
+const lrclib = new LrclibService({ userAgent: `Tagify/${process.env.MUSIC_METADATA_APP_VERSION || '1.2.0'}` });
 const shutdownController = new AbortController();
 let worker;
 let workerStatus = { ready: false, starting: true, message: 'Starting metadata worker…' };
@@ -258,7 +259,35 @@ function sameSource(record, current) {
     record.modifiedTimeNs === current.modifiedTimeNs;
 }
 
+function skipCompleteTrack(record) {
+  const skipped = skippedMatch(record);
+  if (skipped) updateRecordStatus(record.fileId, { processingStatus: 'skip', matchStatus: 'skip', matchError: null });
+  return skipped;
+}
+
+function handleMatchFailure(record, error, signal) {
+  const current = library.get(record.fileId);
+  if (current && sameSource(record, current) && recordStatusObject(current).processingStatus !== 'saving') {
+    const cancelled = signal?.aborted || error?.name === 'AbortError' || error?.code === 'ABORT_ERR';
+    updateRecordStatus(record.fileId, cancelled
+      ? { processingStatus: 'cancelled', matchStatus: 'cancelled', matchError: null }
+      : { processingStatus: 'error', matchStatus: 'failed', matchError: statusError(error, 'MATCH_FAILED') });
+  }
+  throw error;
+}
+
 async function autoApplyMatch(record, job, { signal }) {
+  record = recordFor(record.fileId);
+  try {
+    return await applyBestMatch(record, job, signal);
+  } catch (error) {
+    handleMatchFailure(record, error, signal);
+  }
+}
+
+async function applyBestMatch(record, job, signal) {
+  const skipped = skipCompleteTrack(record);
+  if (skipped) return { status: 'skipped', result: skipped };
   const result = await metadataMatcher.searchTrack(record, { signal, keepProviderCandidates: true });
   const match = await selectBestMatch(record, result, {
     signal, coverUrl: (id) => musicBrainz.coverArtUrl(id), stageArtwork: stageRemoteArtwork
@@ -283,11 +312,15 @@ async function autoApplyMatch(record, job, { signal }) {
     // Its acknowledgement records the actual outcome before the job stops.
     const draft = await proposeDraft(job.id, record, match);
     keepArtwork = draft.appliedFields.includes('artwork');
-    if (draft.status === 'applied') {
+    if (draft.status === 'applied' || draft.reason === 'NO_CHANGES') {
       const current = recordFor(record.fileId);
       if (sameSource(record, current) && recordStatusObject(current).processingStatus !== 'saving') {
-        const matched = { ...current, status: { ...beginMatchStatus(current), matchStatus: 'matched', matchError: outcome.matchError } };
-        publishRecord({ ...matched, status: reviewedStatus(matched) });
+        if (draft.status === 'applied') {
+          const matched = { ...current, status: { ...beginMatchStatus(current), matchStatus: 'matched' } };
+          publishRecord({ ...matched, status: reviewedStatus(matched) });
+        } else {
+          updateRecordStatus(record.fileId, { processingStatus: 'matched', matchStatus: 'matched', matchError: null });
+        }
       }
     }
     return { status: draft.status, result: { ...details, ...draft } };
@@ -642,8 +675,8 @@ function registerHandlers() {
 
   handle('match:search', async (payload) => {
     const request = object(payload); const record = recordFor(string(request.fileId, 'fileId', { max: 128, allowEmpty: false }));
-    const result = await metadataMatcher.searchTrack(record, { signal: shutdownController.signal });
-    return { ...result, coverArtBase: 'https://coverartarchive.org', noMatch: result.candidates.length === 0 };
+    const result = skipCompleteTrack(record) || await metadataMatcher.searchTrack(record, { signal: shutdownController.signal });
+    return { ...result, coverArtBase: 'https://coverartarchive.org', noMatch: result.status !== 'skip' && result.candidates.length === 0 };
   });
   handle('match:batch-start', async (payload) => {
     const request = object(payload, 'match batch');
@@ -664,7 +697,10 @@ function registerHandlers() {
       publicData: { providers, applied: 0 }
     });
     return jobs.create('metadata-match', records, async (record, _job, context) => {
-      publishRecord({ ...recordFor(record.fileId), status: beginMatchStatus(recordFor(record.fileId)) }, false);
+      const current = recordFor(record.fileId);
+      const skipped = skipCompleteTrack(current);
+      if (skipped) return { status: 'skipped', result: skipped };
+      publishRecord({ ...current, status: beginMatchStatus(current) }, false);
       try {
         const result = await metadataMatcher.searchTrack(recordFor(record.fileId), context);
         const { jobStatus, matchStatus, matchError } = classifyMatchResult(result);
@@ -675,11 +711,7 @@ function registerHandlers() {
         });
         return { status: jobStatus, result: { ...result, status: matchStatus } };
       } catch (error) {
-        const cancelled = context.signal?.aborted || error?.name === 'AbortError' || error?.code === 'ABORT_ERR';
-        updateRecordStatus(record.fileId, cancelled
-          ? { processingStatus: 'cancelled', matchStatus: 'cancelled', matchError: null }
-          : { processingStatus: 'error', matchStatus: 'failed', matchError: statusError(error, 'MATCH_FAILED') });
-        throw error;
+        handleMatchFailure(current, error, context.signal);
       }
     }, {
       concurrency: AUTO_MATCH_CONCURRENCY,
@@ -702,6 +734,8 @@ function registerHandlers() {
   });
   handle('match:fingerprint', async (payload) => {
     const request = object(payload); const record = recordFor(string(request.fileId, 'fileId', { max: 128, allowEmpty: false }));
+    const skipped = skipCompleteTrack(record);
+    if (skipped) return { ...skipped, fingerprintGenerated: false, noMatch: false };
     const settings = readSettings();
     const key = settings.acoustIdApiKey;
     if (!key) throw new AppError('API_KEY_MISSING', 'Add an AcoustID API key in Settings before using fingerprint matching.');
@@ -721,7 +755,7 @@ function registerHandlers() {
       }, record.fileId, fingerprintProvider);
       normalized.matchScore = calculateMatchScore(record, normalized, { fingerprintConfidence: candidate.score / 100 });
       return normalized;
-    });
+    }).filter((candidate) => matchesTwoFields(record.metadata, candidate));
     if (candidates.length) {
       updateRecordStatus(record.fileId, { processingStatus: 'matched', matchStatus: 'matched', matchError: null });
     }

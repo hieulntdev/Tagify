@@ -19,6 +19,17 @@ async function runLayoutSmokeTest({ evaluate, resize, capture }) {
     search.value = '';
     search.dispatchEvent(new Event('input', { bubbles: true }));
     await new Promise((resolve) => setTimeout(resolve, 0));
+    const inspectorHidden = () => document.querySelector('.inspector-bar').hidden && document.getElementById('editorPanel').hidden;
+    if (!inspectorHidden()) throw new Error('Inspector visible before opening a track.');
+    document.querySelector('.table-row input[type="checkbox"]')?.click();
+    if (!inspectorHidden()) throw new Error('Checking a track opened the inspector.');
+    document.querySelector('.table-row')?.click();
+    search.value = 'no matching track';
+    search.dispatchEvent(new Event('input', { bubbles: true }));
+    if (!inspectorHidden()) throw new Error('Inspector visible after filtering out the active track.');
+    search.value = '';
+    search.dispatchEvent(new Event('input', { bubbles: true }));
+    if (!inspectorHidden()) throw new Error('Clearing the search reopened the inspector.');
     document.querySelector('.table-row')?.click();
     document.querySelector('.table-row input[type="checkbox"]')?.click();
     document.getElementById('activityButton').click();
@@ -65,7 +76,11 @@ async function runLayoutSmokeTest({ evaluate, resize, capture }) {
       const library = document.querySelector('.library-panel').getBoundingClientRect();
       const tabsBox = tabs.getBoundingClientRect();
       const scrollBox = editorScroll.getBoundingClientRect();
+      const inspectorButton = document.getElementById('toggleInspector').getBoundingClientRect();
+      const activityButton = document.getElementById('collapseActivity').getBoundingClientRect();
       return {
+        collapseButtonsAligned: Math.abs(inspectorButton.right - activityButton.right) < 1
+          && inspectorButton.width === activityButton.width && inspectorButton.height === activityButton.height,
         viewport: [innerWidth, innerHeight],
         scroll: [document.documentElement.scrollWidth, document.documentElement.scrollHeight],
         horizontalOverflow: document.documentElement.scrollWidth > document.documentElement.clientWidth + 1,
@@ -315,6 +330,9 @@ async function runLayoutSmokeTest({ evaluate, resize, capture }) {
     trackPanel.scrollTop = trackPanel.scrollHeight;
     const lastTrack = trackPanel.querySelector('.match-track:last-child');
     const lastTrackVisible = trackPanel.scrollTop > 0 && lastTrack.getBoundingClientRect().bottom <= trackPanel.getBoundingClientRect().bottom + 1;
+    lastTrack.click();
+    const reviewKeepsInspector = state.activeId === 'layout-smoke-track' && !document.getElementById('editorPanel').hidden;
+    trackPanel.querySelector('.match-track:first-child').click();
     state.matchReview.results.get('layout-smoke-track').candidates.push(alternateCandidate);
     const scoreSort = matchDialog.querySelector('[data-match-sort="matchScore"]');
     scoreSort.click(); scoreSort.click();
@@ -363,6 +381,7 @@ async function runLayoutSmokeTest({ evaluate, resize, capture }) {
     themeButton.click();
     await new Promise((resolve) => setTimeout(resolve, 20));
     const matchReview = {
+      reviewKeepsInspector,
       lastTrackVisible,
       fitsViewport: matchBox.left >= 0 && matchBox.right <= innerWidth && matchBox.top >= 0 && matchBox.bottom <= innerHeight,
       sourceAfterScore: headings.at(-2) === 'Score' && headings.at(-1) === 'Source',
@@ -499,6 +518,7 @@ async function runLayoutSmokeTest({ evaluate, resize, capture }) {
       cancelKeepsDrafts,
       recordsEmpty: state.records.length === 0 && !document.querySelector('.table-row'),
       selectionEmpty: state.selectedIds.size === 0 && state.activeId === null,
+      inspectorHidden: document.querySelector('.inspector-bar').hidden && document.getElementById('editorPanel').hidden,
       filtersReset: state.search === '' && state.listFilter === '' && state.statusFilter === 'all',
       jobsReset: document.getElementById('jobTitle').textContent === 'Ready' && document.getElementById('jobBadge').textContent === '(0)',
       logsReset: document.getElementById('logViewport').textContent.trim() === 'No activity yet.',
@@ -582,12 +602,43 @@ async function runLayoutSmokeTest({ evaluate, resize, capture }) {
     const sorted = count(33) && header.checked;
     header.click();
     const clearedFilter = count(0);
+    search.value = '';
+    refresh();
+    state.records[48].status = { matchStatus: 'skip' };
+    state.records[49].status = { matchStatus: 'skip' };
+    state.records[0].status = { matchStatus: 'failed' };
+    state.records[1].status = { matchStatus: 'matched', matchError: { code: 'MATCH_PROVIDER_PARTIAL_FAILURE' } };
+    state.records[33].status = { matchStatus: 'no-match', matchError: { code: 'MATCH_PROVIDER_PARTIAL_FAILURE' } };
+    document.querySelector('[data-filter="dirty"]').click();
+    const modifiedFilter = document.getElementById('dirtyCount').textContent === '32' &&
+      rows().length === 32 && [...document.querySelectorAll('.table-row .status-cell')].every(cell => cell.textContent.trim() === 'Modified');
+    document.querySelector('[data-filter="error"]').click();
+    const errorFilter = document.getElementById('errorCount').textContent === '1' &&
+      document.getElementById('draftCount').textContent === '33 drafts' &&
+      rows().length === 1 && document.querySelector('.table-row .status-cell').textContent.trim() === 'Error';
+    document.querySelector('[data-filter="skip"]').click();
+    const skippedFilter = document.getElementById('librarySkippedCount').textContent === '2' &&
+      rows().length === 2 && [...rows()].every(checkbox => checkbox.disabled) &&
+      [...document.querySelectorAll('.table-row .status-cell')].every(cell => cell.textContent.trim() === 'Skip');
+    document.querySelector('[data-filter="all"]').click();
+    state.allTracksMode = 'no-match';
+    refresh();
+    const showImported = document.getElementById('showImportedTracks');
+    const unmatchedOnly = !showImported.closest('label').hidden && !showImported.checked &&
+      document.getElementById('allCount').textContent === '15' && rows().length === 15 &&
+      [...document.querySelectorAll('.table-row .status-cell')].every(cell => cell.textContent.trim() === 'No Match Found');
+    showImported.click();
+    const allImported = rows().length === 50 && document.getElementById('allCount').textContent === '632';
+    showImported.click();
+    const restoredUnmatched = rows().length === 15 && document.getElementById('allCount').textContent === '15';
+    state.allTracksMode = 'incomplete';
     state.records = [];
     state.drafts.clear();
     search.value = '';
     refresh();
     return { checkedPage, checkedAtBottom, afterAutoApply, sortedDrafts, clearedPage, lastPage, mixed, clearedMixed,
-      bothPages, clearedAll, range, clearedRange, filtered, sorted, clearedFilter };
+      bothPages, clearedAll, range, clearedRange, filtered, sorted, clearedFilter, modifiedFilter, errorFilter, skippedFilter,
+      unmatchedOnly, allImported, restoredUnmatched };
   })()`);
   const virtualization = await evaluate(`(async () => {
     const { state } = await import('./state/app-state.js');
@@ -606,7 +657,7 @@ async function runLayoutSmokeTest({ evaluate, resize, capture }) {
   })()`);
   const failed = results.some((result) => result.horizontalOverflow || result.zeroSizedCriticalRegion || result.outOfHorizontalBounds
       || result.overlappingCriticalRegions || result.counterOverlap || !result.bottomDocked || !result.editorTabsPinned
-      || !result.editorTabsOneRow || !result.removedUiAbsent
+      || !result.editorTabsOneRow || !result.removedUiAbsent || !result.collapseButtonsAligned
       || result.tabScroll.some((tab) => !tab.reachesEnd || !tab.lastControlVisible))
     || !interactions.switchedTheme || !interactions.restoredTheme || !interactions.headerSettingsOpens || !interactions.inspectorKeyboard
     || !interactions.matchMenuFirstTheme || !interactions.matchMenuSecondTheme

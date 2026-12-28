@@ -3,6 +3,7 @@
 const { setTimeout: delay } = require('node:timers/promises');
 const { similarity } = require('./musicbrainz.service');
 const { parseFilename } = require('./filename-query');
+const { comparable, presentText, hasCompleteMetadata, filenameMetadata, matchesTwoFields } = require('./match-fields');
 
 const DURATION_MATCH_WINDOW = 30;
 
@@ -38,7 +39,7 @@ function normalizeCandidate(input, trackId, provider) {
     album: cleanString(input?.album),
     albumArtist: artists(input?.albumArtist),
     duration: cleanNumber(input?.duration ?? input?.durationSeconds),
-    releaseDate: cleanString(input?.releaseDate ?? input?.date),
+    releaseDate: cleanString(input?.releaseDate ?? input?.date) ?? (Number.isInteger(input?.year) ? String(input.year) : cleanString(input?.year)),
     trackNumber: candidateIndex(input?.trackNumber),
     trackTotal: candidateIndex(input?.trackTotal),
     discNumber: candidateIndex(input?.discNumber),
@@ -56,10 +57,6 @@ function normalizeCandidate(input, trackId, provider) {
     matchScore: null,
     provenance: [{ source: provider.displayName, sourceId }]
   };
-}
-
-function comparable(value) {
-  return String(value || '').toLocaleLowerCase().normalize('NFKD').replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
 }
 
 function calculateMatchScore(record, candidate, options = {}) {
@@ -257,6 +254,14 @@ class DiscogsProvider extends HttpMetadataProvider {
   }
 }
 
+function skippedMatch(record) {
+  if (!hasCompleteMetadata(record?.metadata)) return null;
+  return {
+    fileId: String(record.fileId || ''), status: 'skip', reason: 'COMPLETE_METADATA',
+    candidates: [], providerErrors: [], providerCount: 0, matchBasis: 'metadata', filenameFallback: null
+  };
+}
+
 class MetadataMatchService {
   constructor({ musicBrainz, getSettings, providers } = {}) {
     this.getSettings = getSettings || (() => ({}));
@@ -319,11 +324,18 @@ class MetadataMatchService {
 
   async searchTrack(record, { signal, keepProviderCandidates = false } = {}) {
     const trackId = String(record?.fileId || '');
-    const metadataTitle = cleanString(record?.metadata?.title);
+    const original = record?.metadata || {};
+    signal?.throwIfAborted();
+    const skipped = skippedMatch(record);
+    if (skipped) return skipped;
+    const metadataTitle = presentText(original.title);
     const filenameFallback = metadataTitle ? null : parseFilename(record?.absolutePath);
     const plans = metadataTitle
-      ? [{ record, metadata: record?.metadata || {} }]
-      : filenameFallback.queries.map((metadata) => ({ record: { ...record, metadata }, metadata }));
+      ? [{ record, metadata: original }]
+      : filenameFallback.queries.map((query) => {
+        const metadata = filenameMetadata(original, query);
+        return { record: { ...record, metadata }, metadata };
+      });
     const available = this.providers.filter((provider) => provider.isAvailable().available);
     const settled = await Promise.allSettled(available.map(async (provider) => {
       const raw = [];
@@ -340,10 +352,11 @@ class MetadataMatchService {
         }
       }
       if (!successfulQuery && lastError) throw lastError;
-      return raw.map((item) => {
+      return raw.flatMap((item) => {
         const candidate = provider.normalizeResult(item, trackId);
+        if (!plans.some((plan) => matchesTwoFields(plan.metadata, candidate))) return [];
         candidate.matchScore = plans.reduce((best, plan) => Math.max(best, calculateMatchScore(plan.record, candidate)), 0);
-        return candidate;
+        return [candidate];
       });
     }));
     if (signal?.aborted) throw Object.assign(new Error('Metadata matching was cancelled.'), { name: 'AbortError', code: 'ABORT_ERR' });
@@ -377,16 +390,15 @@ class MetadataMatchService {
 }
 
 function classifyMatchResult(result) {
+  if (result?.status === 'skip') return { jobStatus: 'skipped', matchStatus: 'skip', matchError: null };
   const candidates = Array.isArray(result?.candidates) ? result.candidates : [];
   const providerErrors = Array.isArray(result?.providerErrors) ? result.providerErrors : [];
   const providerCount = Math.max(0, Number(result?.providerCount) || 0);
   const allProvidersFailed = providerCount > 0 && providerErrors.length >= providerCount;
   const matchStatus = candidates.length ? 'matched' : allProvidersFailed ? 'failed' : 'no-match';
-  const matchError = providerErrors.length ? {
-    code: allProvidersFailed ? 'MATCH_PROVIDERS_FAILED' : 'MATCH_PROVIDER_PARTIAL_FAILURE',
-    message: allProvidersFailed
-      ? 'Every available metadata provider failed for this track.'
-      : 'One or more metadata providers failed while matching this track.',
+  const matchError = matchStatus === 'failed' ? {
+    code: 'MATCH_PROVIDERS_FAILED',
+    message: 'Every available metadata provider failed for this track.',
     details: providerErrors
   } : null;
   return {
@@ -398,5 +410,5 @@ function classifyMatchResult(result) {
 
 module.exports = {
   MetadataMatchService, MusicBrainzProvider, ITunesProvider, DeezerProvider, DiscogsProvider,
-  normalizeCandidate, calculateMatchScore, mergeCandidates, classifyMatchResult, comparable, DURATION_MATCH_WINDOW
+  normalizeCandidate, calculateMatchScore, mergeCandidates, skippedMatch, classifyMatchResult, comparable, DURATION_MATCH_WINDOW
 };

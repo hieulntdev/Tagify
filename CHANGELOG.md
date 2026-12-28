@@ -1,5 +1,25 @@
 # Changelog
 
+## [1.2.0]
+
+### Added
+
+- Match Vietnamese names with or without accents while distinguishing different accented spellings.
+- Filter the library by Skipped and see separate counts for skipped and unmatched tracks in metadata jobs.
+- Use Show all imported tracks to see every import after Auto Apply or Manual Match Review. By default, All tracks shows only tracks marked No Match Found after these jobs finish.
+
+### Changed
+
+- Require candidates to match at least two of Title, Artist, Album, Year, Genre and Track number in Auto Apply, Manual Match and fingerprint searches.
+- Skip searches for tracks that already have Title, Artist, Album and Year in the source metadata. Skipped tracks are removed from batch selection and retain their drafts.
+- Show the Track inspector only when a track is open in the library. Its collapse button now matches the Activity button.
+- Use the same primary status for each grid row, filter and count.
+
+### Fixed
+
+- Keep individual provider errors in match results when another provider responds successfully. Mark the track as failed when every available provider fails.
+- Update track status when Auto Apply fails or is cancelled.
+
 ## [1.1.0]
 
 ### Changed

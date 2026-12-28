@@ -7,8 +7,55 @@ const {
   normalizeCandidate, calculateMatchScore, mergeCandidates, classifyMatchResult
 } = require('../../src/main/services/metadata-match.service');
 const { parseFilename } = require('../../src/main/services/filename-query');
+const { matchesTwoFields } = require('../../src/main/services/match-fields');
 
 const provider = { displayName: 'Fixture' };
+
+test('counts distinct matching fields, including calendar year and track number', () => {
+  const pairs = [
+    [{ title: 'Lạc Trôi' }, { title: 'LẠC TRÔI'.normalize('NFD') }],
+    [{ artist: ['Artist'] }, { artist: 'artist' }],
+    [{ album: 'Album' }, { album: 'ALBUM' }],
+    [{ date: '2015/10/2' }, { releaseDate: '2015-01-01' }],
+    [{ genre: ['Rock', 'Pop'] }, { genres: ['pop', 'Rock'] }],
+    [{ trackNumber: '03/12' }, { trackNumber: 3 }]
+  ];
+  for (const [index, [local, remote]] of pairs.entries()) {
+    assert.equal(matchesTwoFields(local, remote), false);
+    for (const [other, otherRemote] of pairs.slice(index + 1)) {
+      assert.equal(matchesTwoFields({ ...local, ...other }, { ...remote, ...otherRemote }), true);
+    }
+  }
+  assert.equal(matchesTwoFields({ title: 'Unknown', artist: [], trackNumber: '0' },
+    { title: 'Unknown', artist: [], trackNumber: 0 }), false);
+  assert.equal(matchesTwoFields({ title: 'Bước Qua Nhau', artist: ['Vũ.'] },
+    { title: 'Buoc Qua Nhau', artist: ['Vu'] }), true);
+  assert.equal(matchesTwoFields({ title: 'Bước Qua Nhau', artist: ['Vũ.'] },
+    { title: 'Buoc Qua Nhau', artist: ['Other'] }), false);
+});
+
+test('filters candidates before merging or ranking and skips complete originals before provider calls', async () => {
+  let calls = 0;
+  const service = new MetadataMatchService({ providers: [{
+    ...provider, providerId: 'fixture', isAvailable: () => ({ available: true }),
+    normalizeResult(input, id) { return normalizeCandidate(input, id, this); },
+    async searchTrack() {
+      calls++;
+      return [
+        { sourceId: 'wrong', title: 'Song', artist: 'Other', duration: 180, releaseDate: '2024' },
+        { sourceId: 'right', title: 'Song', artist: 'Artist' }
+      ];
+    }
+  }] });
+  const record = { fileId: 'track', durationSeconds: 180, metadata: { title: 'Song', artist: ['Artist'] } };
+  for (const keepProviderCandidates of [false, true]) {
+    const result = await service.searchTrack(record, { keepProviderCandidates });
+    assert.deepEqual(result.candidates.map((item) => item.sourceId), ['right']);
+  }
+  const skipped = await service.searchTrack({ ...record, metadata: { ...record.metadata, album: 'Album', date: '2024' } });
+  assert.equal(skipped.status, 'skip');
+  assert.equal(calls, 1);
+});
 
 test('normalization preserves missing provider fields as null and supports Unicode metadata', () => {
   const candidate = normalizeCandidate({
@@ -117,7 +164,10 @@ test('match result classification keeps match outcome separate from technical pr
   });
   assert.equal(partial.jobStatus, 'matched');
   assert.equal(partial.matchStatus, 'matched');
-  assert.equal(partial.matchError.code, 'MATCH_PROVIDER_PARTIAL_FAILURE');
+  assert.equal(partial.matchError, null);
+  assert.deepEqual(classifyMatchResult({
+    candidates: [], providerErrors: [{ code: 'RATE_LIMIT' }], providerCount: 2
+  }), { jobStatus: 'noMatch', matchStatus: 'no-match', matchError: null });
 
   const failed = classifyMatchResult({
     candidates: [],

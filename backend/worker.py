@@ -26,7 +26,7 @@ from metadata.formats import (
     artwork_thumbnail, staged_artwork, write_metadata, validate_lrc,
 )
 
-WORKER_VERSION = "1.1.0"
+WORKER_VERSION = "1.2.0"
 DB_PATH = os.environ.get("MUSIC_METADATA_DB")
 db: Optional[sqlite3.Connection] = None
 

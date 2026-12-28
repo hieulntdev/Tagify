@@ -3,37 +3,14 @@
 const { WRITABLE_FIELDS } = require('../../shared/constants');
 const { metadataPatch } = require('../../shared/schemas');
 const { parseFilename, VERSION_PATTERN } = require('./filename-query');
-const { comparable, DURATION_MATCH_WINDOW } = require('./metadata-match.service');
+const { DURATION_MATCH_WINDOW } = require('./metadata-match.service');
+const { comparable, textMatches, presentText, presentList, releaseDate, hasCompleteMetadata, filenameMetadata, matchesTwoFields } = require('./match-fields');
 
 const ARRAY_FIELDS = new Set(['artist', 'albumArtist', 'genre', 'composer']);
 const NUMBER_FIELDS = new Set(['trackNumber', 'trackTotal', 'discNumber', 'discTotal']);
 const ID_FIELDS = new Set(['musicBrainzRecordingId', 'musicBrainzReleaseId', 'musicBrainzArtistId']);
-const PLACEHOLDER = /^(?:unknown|n\s*\/?\s*a|\(?empty\)?|none|null|undefined|not available|[-–—]+)$/iu;
 const MUSICBRAINZ_ID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/iu;
 const OTHER_EDITION = /\b(?:version|edition|re-record(?:ed|ing)|sped up|slowed|mono|stereo|deluxe)\b/iu;
-
-function presentText(value) {
-  const text = typeof value === 'string' ? value.trim() : '';
-  return text && !PLACEHOLDER.test(text) && !text.includes('\0') ? text : '';
-}
-
-function presentList(value) {
-  return [...new Set((Array.isArray(value) ? value : [value]).map(presentText).filter(Boolean))];
-}
-
-function releaseDate(value) {
-  // Keep the release's calendar date, including its precision. Missing month/day
-  // compare as January/the first rather than as an inferred end of the period.
-  const match = presentText(value).match(/^(\d{4})(?:-(\d{2})(?:-(\d{2})(?:T(\d{2}):(\d{2})(?::(\d{2})(?:[.,]\d+)?)?(?:Z|([+-])(\d{2}):?(\d{2}))?)?)?)?$/u);
-  if (!match) return null;
-  const [, year, month, day, hour, minute, second, , offsetHour, offsetMinute] = match;
-  const [y, m, d] = [Number(year), Number(month ?? 1), Number(day ?? 1)];
-  const leap = y % 4 === 0 && (y % 100 !== 0 || y % 400 === 0);
-  const monthDays = [31, leap ? 29 : 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
-  if (!y || m < 1 || m > 12 || d < 1 || d > monthDays[m - 1] || Number(hour) > 23 ||
-      Number(minute) > 59 || Number(second) > 59 || Number(offsetHour) > 23 || Number(offsetMinute) > 59) return null;
-  return { value: [year, month, day].filter(Boolean).join('-'), order: y * 10000 + m * 100 + d };
-}
 
 function candidatePatch(candidate, date) {
   const input = {
@@ -87,14 +64,14 @@ function sameRecording(record, result, candidate, patch, filenameVersion) {
   const trackEdition = editionMarkers(record.metadata?.title, record.metadata?.album, filenameVersion);
   const candidateEdition = editionMarkers(patch.title, patch.album);
   if (trackEdition !== candidateEdition) return false;
-  const queries = result.matchBasis === 'filename' ? result.filenameFallback?.queries || [] : [record.metadata || {}];
+  const queries = result.matchBasis === 'filename'
+    ? (result.filenameFallback?.queries || []).map((query) => filenameMetadata(record.metadata, query))
+    : [record.metadata || {}];
   return queries.some((query) => {
-    const title = comparable(presentText(query.title));
-    if (!title || title !== comparable(patch.title)) return false;
-    const artist = comparable(presentList(query.artist).join(' '));
-    if (artist) return artist === comparable(patch.artist.join(' '));
-    const album = comparable(presentText(query.album));
-    return Boolean(album && album === comparable(patch.album));
+    if (!textMatches(query.title, patch.title)) return false;
+    const artist = presentList(query.artist).join(' ');
+    if (artist && !textMatches(artist, patch.artist.join(' '))) return false;
+    return matchesTwoFields(query, patch);
   });
 }
 
@@ -113,6 +90,7 @@ function selectionReason(winner, runnerUp) {
 }
 
 async function selectBestMatch(record, result, { coverUrl, stageArtwork, signal } = {}) {
+  if (hasCompleteMetadata(record.metadata)) return null;
   const ranked = [];
   const seen = new Set();
   const filenameVersion = parseFilename(record.absolutePath).version;
