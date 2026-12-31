@@ -1,5 +1,7 @@
 'use strict';
 
+const { mockCredentialHost } = require('./fixtures/credential-host.cjs');
+
 const assert = require('node:assert/strict');
 const test = require('node:test');
 const { spawn } = require('node:child_process');
@@ -43,13 +45,16 @@ test('auto batch stages independent drafts over IPC, handles conflicts and cance
     write({ kind: 'invoke', id, channel, payload });
   });
   child.stdin.on('error', () => {});
+  const credential = mockCredentialHost();
   readline.createInterface({ input: child.stdout }).on('line', (line) => {
     const message = JSON.parse(line);
     if (message.kind === 'result') {
       pending.get(message.id)?.(message.payload);
       pending.delete(message.id);
     } else if (message.kind === 'native') {
-      write({ kind: 'native-result', id: message.id, payload: { canceled: false, filePaths: originals } });
+      const payload = message.action === 'credential-store'
+        ? credential(message.payload) : { canceled: false, filePaths: originals };
+      write({ kind: 'native-result', id: message.id, payload });
     } else if (message.kind === 'event') {
       events.push(message);
       if (message.channel === 'library:record-updated') editor.replaceRecord(message.payload.record, message.payload.clearDraft);
@@ -83,10 +88,14 @@ test('auto batch stages independent drafts over IPC, handles conflicts and cance
   assert.equal(old.discogsToken, '••••••••');
   assert.equal(old.future, undefined);
   assert.equal(old.outputFolder, undefined);
+  const migrated = JSON.parse(fs.readFileSync(file));
+  assert.equal(migrated.credentialMigration, 1);
+  assert.equal(migrated.discogsToken, undefined);
+  assert.equal(migrated.future, legacy.future);
   for (const invalid of [{ theme: 'unknown' }, { discogsToken: 'x'.repeat(501) }, { acoustIdApiKey: 'x'.repeat(201) },
     { recursiveImport: 1 }, { panelRatio: 1 }, { outputFolder: 'invalid' }, { discogsToken: 'bad token' }]) {
     await assert.rejects(invoke('settings:set', { confirmImport: false, ...invalid }), { code: 'INVALID_REQUEST' });
-    assert.deepEqual(JSON.parse(fs.readFileSync(file)), legacy);
+    assert.deepEqual(JSON.parse(fs.readFileSync(file)), migrated);
   }
   for (const [bad, code] of [['{', 'SETTINGS_JSON'], ['null', 'SETTINGS_INVALID'], ['{"theme":false}', 'SETTINGS_INVALID']]) {
     fs.writeFileSync(file, bad);
@@ -104,7 +113,8 @@ test('auto batch stages independent drafts over IPC, handles conflicts and cance
     fs.chmodSync(file, 0o600);
   }
   await invoke('settings:set', { theme: 'dark' });
-  assert.equal(JSON.parse(fs.readFileSync(file)).discogsToken, legacy.discogsToken);
+  assert.equal(JSON.parse(fs.readFileSync(file)).discogsToken, undefined);
+  assert.equal(await invoke('credential-store', { operation: 'get', key: 'discogsToken' }).catch((error) => error.code), 'UNAUTHORIZED');
   assert.equal(JSON.parse(fs.readFileSync(file)).future, legacy.future);
   assert.equal((await invoke('app:can-close')).writing, false);
   await invoke('settings:set', { theme: 'system', fpcalcPath: 'fixture-path' });
@@ -193,8 +203,9 @@ test('auto batch stages independent drafts over IPC, handles conflicts and cance
   assert.equal(editor.metadataFor(id).title, 'Reviewed title');
   assert.ok(manualResult.results[id].providerErrors.length);
   assert.ok(originals.every((file) => fs.readFileSync(file, 'utf8') === 'source fixture'));
-  assert.deepEqual(fs.readFileSync(actions, 'utf8').trim().split('\n'), ['ping', 'scan']);
+  assert.deepEqual(fs.readFileSync(actions, 'utf8').trim().split('\n'), ['ping', 'authorize_import', 'scan']);
   const processing = await invoke('match:batch-start', { fileIds: ids.slice(0, 50) });
+  await invoke('library:pick-files');
   await invoke('library:reset-for-import', { paths: [originals[0]] });
   await waitFor('jobs:progress', (job) => job.id === processing.id && job.state === 'canceled');
   assert.deepEqual(await invoke('library:list'), []);

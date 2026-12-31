@@ -1,5 +1,6 @@
 use serde::{Deserialize, Serialize};
-use std::{fs, path::Path, sync::Mutex};
+use crate::profile;
+use std::{path::Path, sync::Mutex};
 use tauri::{utils::config::WindowConfig, PhysicalPosition, PhysicalSize, WebviewWindow};
 
 #[derive(Clone, Copy, Serialize, Deserialize)]
@@ -47,7 +48,7 @@ impl WindowGeometry {
         };
         bounds.maximized = window.is_maximized().unwrap_or(false) && !window.is_fullscreen().unwrap_or(false);
         if let Ok(bytes) = serde_json::to_vec(&bounds) {
-            let result = fs::create_dir_all(dir).and_then(|_| fs::write(dir.join("window.json"), bytes));
+            let result = profile::write_geometry(dir, &bytes);
             if let Err(error) = result {
                 eprintln!("Could not save window bounds: {}", error.kind());
             }
@@ -76,7 +77,7 @@ impl WindowGeometry {
         };
         window.set_min_size(Some(inside(min.0, min.1)))?;
         window.set_size(inside(config.width, config.height))?;
-        let saved = fs::read(dir.join("window.json")).ok()
+        let saved = profile::read_private(&dir.join("window.json")).ok()
             .and_then(|bytes| serde_json::from_slice::<Bounds>(&bytes).ok());
         let Some(bounds) = saved.filter(|b| {
             b.width >= min.0 && b.height >= min.1 && b.width <= 32768.0 && b.height <= 32768.0

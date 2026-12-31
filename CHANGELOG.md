@@ -2,7 +2,11 @@
 
 ## [Unreleased]
 
-## [1.4.0]
+- Report each credential update separately, reject granting macOS profile ACLs and require locked inputs for security and release builds.
+- Bound audio reads to the current import selection and hardened private profile files, diagnostics, provider responses, and Python build inputs.
+- Store Discogs and AcoustID credentials in the system credential store and migrate them from legacy Settings after verification.
+
+## [1.4.0] - 2026-12-28
 
 ### Added
 
@@ -22,7 +26,7 @@
 - Preserve settings and credentials after read or write failures. Validate complete settings changes before replacing the file.
 - Use the running application version in the footer and provider User-Agent headers.
 
-## [1.3.0]
+## [1.3.0] - 2026-12-28
 
 ### Added
 
@@ -39,7 +43,7 @@
 
 - Ignore late scan results, progress updates and metadata reads from the previous library after an import.
 
-## [1.2.0]
+## [1.2.0] - 2026-12-28
 
 ### Added
 
@@ -59,7 +63,7 @@
 - Keep individual provider errors in match results when another provider responds successfully. Mark the track as failed when every available provider fails.
 - Update track status when Auto Apply fails or is cancelled.
 
-## [1.1.0]
+## [1.1.0] - 2026-12-27
 
 ### Changed
 
@@ -71,7 +75,7 @@
 
 - Keep the latest worker status when a startup event arrives before the initial status request finishes.
 
-## [1.0.4]
+## [1.0.4] - 2026-12-25
 
 ### Changed
 
@@ -85,14 +89,14 @@
 - Preserve match and review status when a metadata read finishes after a match or review.
 - Clear the track's match error after manual review while retaining the provider errors in the match results.
 
-## [1.0.3]
+## [1.0.3] - 2026-12-24
 
 ### Changed
 
 - Use the `com.tagify.tauri` profile for both development and packaged builds. Existing data stays in the previous profile.
 - Require a separate absolute data directory for ephemeral WebView sessions. Honor the data directory override only in those sessions.
 
-## [1.0.2]
+## [1.0.2] - 2026-12-24
 
 ### Added
 
@@ -103,7 +107,7 @@
 - Prioritize artwork for visible tracks and load the rest of the page in the background.
 - Report batch progress in Jobs, selected matches in Logs, and tracks that need review in Issues.
 
-## [1.0.1]
+## [1.0.1] - 2026-12-17
 
 ### Added
 
@@ -115,7 +119,7 @@
 - Grouped settings into tabs and made the Output Folder easier to choose from the workspace, settings, and rename preview.
 - Expanded desktop layout checks for keyboard interactions, dialogs, and compact window sizes.
 
-## [1.0.0]
+## [1.0.0] - 2026-12-16
 
 ### Added
 

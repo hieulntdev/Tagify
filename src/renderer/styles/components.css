@@ -363,3 +363,4 @@ input::placeholder, textarea::placeholder { color: var(--text-faint); opacity: 1
 #infoContent h3, #aboutDialog p { margin: var(--space-3) 0; }
 #infoContent p { margin: var(--space-2) 0; white-space: pre-wrap; }
 #infoContent h3:first-child { margin-top: 0; }
+#infoContent .license-notice { margin: 0; font: inherit; white-space: pre-wrap; }

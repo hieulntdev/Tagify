@@ -5,11 +5,7 @@ const assert = require('node:assert/strict');
 const { LrclibService, normalizeRecord, scoreCandidate, validateLrc } = require('../../src/main/services/lrclib.service');
 
 function response(status, data, headers = { 'content-type': 'application/json' }) {
-  return {
-    status, ok: status >= 200 && status < 300,
-    headers: { get: (name) => headers[name.toLowerCase()] ?? null },
-    json: async () => data
-  };
+  return new Response(JSON.stringify(data), { status, headers });
 }
 
 function record(metadata = {}, path = '/music/Artist - Song.flac') {
@@ -101,9 +97,7 @@ test('distinguishes not found, instrumental, malformed JSON, retry and cancellat
   const retried = await retrying.request('/api/get', { track_name: 'x', artist_name: 'y' });
   assert.equal(retried.data.id, 12); assert.equal(count, 2);
 
-  const malformed = new LrclibService({ minInterval: 0, retries: 0, fetchImpl: async () => ({
-    ...response(200, {}), json: async () => { throw new SyntaxError('bad'); }
-  }) });
+  const malformed = new LrclibService({ minInterval: 0, retries: 0, fetchImpl: async () => new Response('bad', { headers: { 'content-type': 'application/json' } }) });
   await assert.rejects(malformed.request('/api/search', { q: 'x' }), { code: 'LRCLIB_INVALID_RESPONSE' });
 
   const controller = new AbortController(); controller.abort();
@@ -125,10 +119,10 @@ test('retries transient 500/503 responses and distinguishes connect/read timeout
   }) });
   await assert.rejects(connect.request('/api/search', { q: 'song' }), { code: 'LRCLIB_CONNECT_TIMEOUT' });
 
-  const read = new LrclibService({ minInterval: 0, retries: 0, timeout: 2, fetchImpl: async (_url, options) => ({
-    ...response(200, null), json: async () => new Promise((_resolve, reject) => {
-      options.signal.addEventListener('abort', () => reject(options.signal.reason), { once: true });
-    })
-  }) });
+  const read = new LrclibService({ minInterval: 0, retries: 0, timeout: 2, fetchImpl: async (_url, options) => new Response(new ReadableStream({
+    start(controller) {
+      options.signal.addEventListener('abort', () => controller.error(options.signal.reason), { once: true });
+    }
+  })) });
   await assert.rejects(read.request('/api/search', { q: 'song' }), { code: 'LRCLIB_READ_TIMEOUT' });
 });

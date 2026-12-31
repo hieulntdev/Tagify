@@ -312,10 +312,12 @@ Không commit:
   bằng chứng kiểm thử tạm trong archive/tagify-normalization/.
 - Đối chiếu SHA-256 trước và sau khi lưu. Giữ provenance,
   checksum và đường dẫn của artifact lịch sử đang được tham chiếu.
+  Archive, báo cáo nội bộ và test evidence chỉ lưu local.
+  Không đưa các hồ sơ này lên GitHub, kể cả qua Actions.
 - Trước commit, kiểm tra danh sách staged và git diff --cached.
   Loại dữ liệu riêng tư, hồ sơ nội bộ và output sinh tự động.
 - Chỉ push phạm vi đã được clearance và Owner duyệt. Tuân thủ
-  Source First. Chỉ công bố binary hoặc image khi đủ điều kiện
+  Source First. Chỉ công bố native installer khi đủ điều kiện
   release cho target và Owner duyệt riêng hash bộ giao.
 
 Đảm bảo .gitignore loại trừ:
@@ -585,18 +587,41 @@ Reference:
 
 | OS | Architecture | Artifacts |
 | --- | --- | --- |
-| windows | x64 | NSIS -setup.exe, WiX .msi |
+| windows | x64 | NSIS -setup.exe |
 | macos | arm64 | .app, .dmg |
 | macos | x64 | .app, .dmg |
 
 - Build trên môi trường native phù hợp.
 - Application và cả hai sidecar phải cùng kiến trúc.
 - TEST BUILD mặc định chỉ build cho OS và architecture hiện tại.
-- RELEASE BUILD mặc định hướng tới toàn bộ supported targets.
+- RELEASE BUILD chỉ áp dụng cho wave đã được Owner duyệt.
 - Nếu user chỉ định target, chỉ build target đó.
+- Final Scope Freeze cho Scenario C áp dụng từng wave theo
+  archive/tagify-normalization/reports/RELEASE_READINESS_REPORT.md.
+  Wave 1 macOS ARM64, Wave 2 Windows
+  x64, Wave 3 macOS Intel. Chỉ build RELEASE của wave đã được duyệt.
+  Kiểm tra APFS trên macOS và NTFS trên Windows. WiX MSI
+  DEFERRED_NON_BLOCKING, chỉ đưa lại vào release khi Owner yêu cầu.
 - Chỉ sử dụng runner đã có và được phép truy cập.
 - Nếu thiếu môi trường native, báo BLOCKED cho target tương ứng.
 - Không giả lập kết quả hoặc sử dụng artifact cũ.
+
+### 9.2.1 GitHub Releases
+
+- Kênh phân phối duy nhất của Tagify Desktop là
+  https://github.com/hieulntdev/Tagify/releases.
+  Chỉ dùng DMG cho macOS và NSIS EXE cho Windows x64.
+  Không dùng Docker, Docker Hub, container registry hoặc Linux.
+- Giữ OD-01–21 và Final Technical Closure. Wave 1 ON_HOLD / BLOCKED,
+  Wave 2 BLOCKED, Wave 3 DEFERRED. Source Publication NO-GO,
+  RP-05 ON_HOLD và Public Release NOT_RELEASE_READY.
+- Chỉ chạy workflow thủ công theo README khi đủ điều kiện
+  Pre-Candidate và có quyền build cho đúng commit, wave và runner.
+  Push, commit và tag không kích hoạt build hoặc publication.
+- Áp dụng Source First. Đối chiếu installer, corresponding source,
+  SBOM, notice, provenance và SHA-256 với đúng candidate.
+  Chờ đủ sáu gate và phê duyệt riêng của Owner cho hash bộ binary.
+  Không dùng SBOM nội bộ của TEST làm bằng chứng cho RELEASE.
 
 ### 9.3 Artifact Structure
 
@@ -625,7 +650,7 @@ và hướng dẫn hiện hành tại README.md.
 
 Windows x64:
 
-    npm run build -- --bundles nsis,msi -- --locked
+    npm run build -- --bundles nsis -- --locked
 
 macOS native:
 
@@ -637,6 +662,20 @@ macOS native:
 - Không gọi script chưa tồn tại.
 - Nếu cần tự động hóa, ưu tiên tái sử dụng scripts/.
 - Chỉ tạo build helper mới khi thuộc phạm vi yêu cầu.
+- Khai báo MUSIC_METADATA_BUILD_CATEGORY rõ ràng theo workflow
+  development, test, security-test hoặc release. Chỉ dùng test
+  cho TEST thông thường. Security Verification TEST dùng security-test.
+- Với security-test và release, đặt MUSIC_METADATA_NODE_ARCHIVE
+  và MUSIC_METADATA_CPYTHON_ARCHIVE thành đường dẫn tuyệt đối
+  đến archive đã khóa cho target. Dùng Node đúng phiên bản khóa.
+  Dừng đóng gói nếu thiếu lock hoặc bằng chứng xác minh.
+- Lưu provenance của chính lượt build cùng bộ artifact. Với macOS
+  ARM64 strict, sao chép .desktop-build/artifact-aarch64-apple-darwin.json
+  thành provenance.json trong thư mục chứa .app và .dmg.
+  Chạy node scripts/verify-artifact.js <thư-mục-artifact> trước
+  promote và sau khi sao chép. Đối chiếu hash executable chính,
+  hai sidecar và DMG, cùng chữ ký và version của bundle.
+  Giữ artifact cũ nếu provenance thiếu, cũ hoặc không khớp.
 
 ### 9.5 TEST BUILD
 

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import base64
 import errno
+from contextlib import contextmanager
 import hashlib
 import io
 import os
@@ -18,6 +19,7 @@ from typing import Any, Optional
 from PIL import Image
 
 from .integrity import IntegrityError, assert_integrity, integrity_snapshot
+from .output import MetadataError, OutputPaths, output_error
 
 try:
     import mutagen
@@ -28,11 +30,8 @@ try:
     from mutagen.mp4 import MP4, MP4Cover
     from mutagen.oggopus import OggOpus
     from mutagen.oggvorbis import OggVorbis
-except ImportError as exc:  # pragma: no cover - exercised through worker startup
+except ImportError:  # pragma: no cover - exercised through worker startup
     mutagen = None
-    MUTAGEN_IMPORT_ERROR = str(exc)
-else:
-    MUTAGEN_IMPORT_ERROR = None
 
 
 SUPPORTED_EXTENSIONS = {".flac", ".mp3", ".m4a", ".mp4", ".ogg", ".oga", ".opus", ".aif", ".aiff", ".wav"}
@@ -58,16 +57,9 @@ MP4_KEYS = {
 }
 
 
-class MetadataError(Exception):
-    def __init__(self, code: str, message: str, details: Any = None):
-        super().__init__(message)
-        self.code = code
-        self.details = details
-
-
 def require_mutagen() -> None:
     if mutagen is None:
-        raise MetadataError("DEPENDENCY_MISSING", f"Mutagen is unavailable: {MUTAGEN_IMPORT_ERROR}. Run scripts/setup.sh.")
+        raise MetadataError("DEPENDENCY_MISSING", "Mutagen is unavailable in the metadata worker.")
 
 
 def split_pair(value: Any) -> tuple[str, str]:
@@ -118,9 +110,10 @@ def split_lyrics_values(values: Any) -> tuple[str, str]:
     return plain, synced
 
 
-def file_signature(path: str) -> dict[str, Any]:
-    stat = os.stat(path, follow_symlinks=True)
-    state = f"{os.path.realpath(path)}\0{stat.st_size}\0{stat.st_mtime_ns}".encode("utf-8", "surrogatepass")
+def file_signature(path: str, stream=None) -> dict[str, Any]:
+    stat = os.fstat(stream.fileno()) if stream else os.stat(path, follow_symlinks=True)
+    canonical = path if stream else os.path.realpath(path)
+    state = f"{canonical}\0{stat.st_size}\0{stat.st_mtime_ns}".encode("utf-8", "surrogatepass")
     return {
         "fileSize": stat.st_size,
         "modifiedTime": stat.st_mtime * 1000,
@@ -163,10 +156,11 @@ def read_vorbis(tags: Any) -> dict[str, Any]:
     # Treat YEAR as a read alias without rewriting or deleting that original tag.
     if not result["date"]:
         result["date"] = scalar(tags.get("year", []))
-    if not result["trackTotal"]:
-        result["trackNumber"], result["trackTotal"] = split_pair(tags.get("tracknumber"))
-    if not result["discTotal"]:
-        result["discNumber"], result["discTotal"] = split_pair(tags.get("discnumber"))
+    for prefix in ("track", "disc"):
+        number, combined_total = split_pair(tags.get(prefix + "number"))
+        result[prefix + "Number"] = number
+        # A separate total takes precedence even when the number contains a slash.
+        result[prefix + "Total"] = result[prefix + "Total"] or combined_total
     # Navidrome scans LYRICS/UNSYNCEDLYRICS and parses LRC timestamps itself.
     # Keep the editor's two values independent while accepting older files that
     # used only SYNCEDLYRICS.
@@ -314,12 +308,12 @@ def embedded_pictures(audio: Any, family: str) -> list[tuple[int, str, bytes, st
                 raw_items.append((pic.type, pic.mime, pic.data, pic.desc))
             except Exception:
                 continue
-    return raw_items
+    return sorted(raw_items, key=lambda item: item[0] != 3)
 
 
-def artwork_thumbnail(path: str, image_hash: str) -> Optional[str]:
+def artwork_thumbnail(path: str, image_hash: str, stream=None) -> Optional[str]:
     require_mutagen()
-    audio = mutagen.File(path)
+    audio = mutagen.File(fileobj=stream, filename=path) if stream else mutagen.File(path)
     if audio is None:
         return None
     pictures = embedded_pictures(audio, classify(audio, Path(path).suffix.lower()))
@@ -345,16 +339,16 @@ def artwork_from_audio(audio: Any, family: str, include_preview: bool) -> list[d
     return result
 
 
-def read_metadata(path: str, include_artwork: bool = True) -> dict[str, Any]:
+def read_metadata(path: str, include_artwork: bool = True, stream=None) -> dict[str, Any]:
     require_mutagen()
-    real_path = os.path.realpath(path)
+    real_path = path if stream else os.path.realpath(path)
     extension = Path(real_path).suffix.lower()
     if extension not in SUPPORTED_EXTENSIONS:
-        raise MetadataError("UNSUPPORTED_FORMAT", f"Unsupported audio format: {extension or 'unknown'}")
+        raise MetadataError("UNSUPPORTED_FORMAT", "This audio format is not supported.")
     try:
-        audio = mutagen.File(real_path)
+        audio = mutagen.File(fileobj=stream, filename=real_path) if stream else mutagen.File(real_path)
     except Exception as exc:
-        raise MetadataError("READ_FAILED", f"Could not read metadata: {exc}") from exc
+        raise MetadataError("READ_FAILED", "Could not read metadata from this audio file.") from exc
     if audio is None:
         raise MetadataError("READ_FAILED", "The file is not a recognized audio container.")
     family = classify(audio, extension)
@@ -362,7 +356,7 @@ def read_metadata(path: str, include_artwork: bool = True) -> dict[str, Any]:
     elif family in {"MP3", "AIFF"}: metadata = read_id3(audio.tags)
     elif family == "M4A": metadata = read_mp4(audio.tags)
     else: metadata = {field: [] if field in ARRAY_FIELDS else "" for field in VORBIS_KEYS}
-    signature = file_signature(real_path)
+    signature = file_signature(real_path, stream)
     writable = family in {"FLAC", "MP3", "M4A", "OGG", "OPUS", "AIFF"}
     return {
         "absolutePath": real_path, **signature, "format": family, **technical(audio), "metadata": metadata,
@@ -384,6 +378,29 @@ def set_or_delete(tags: Any, key: str, value: Any) -> None:
         tags[key] = [str(item) for item in value] if isinstance(value, list) else [str(value)]
 
 
+def write_vorbis_pair(tags: Any, prefix: str, patch: dict[str, Any]) -> None:
+    number_field, total_field = prefix + "Number", prefix + "Total"
+    if number_field not in patch and total_field not in patch:
+        return
+    number_key, total_key = prefix + "number", prefix + "total"
+    old_number, combined = split_pair(tags.get(number_key))
+    separate = scalar(tags.get(total_key))
+    number = patch.get(number_field, old_number) or ""
+    total = patch.get(total_field, separate or combined) or ""
+    if number_field in patch or combined:
+        # A separate total edit must leave every original number value intact.
+        suffix = patch.get(total_field, combined)
+        value = f"{number}/{suffix}" if combined and number and suffix else number
+        if total_field in patch and number_field not in patch and combined:
+            values = tags.get(number_key, [])
+            value = [value, *values[1:]] if value else values[1:]
+        set_or_delete(tags, number_key, value)
+    if total_field in patch and (separate or not combined or not number):
+        set_or_delete(tags, total_key, total)
+    elif not number and combined and not separate:
+        set_or_delete(tags, total_key, total)
+
+
 def write_vorbis(audio: Any, patch: dict[str, Any]) -> None:
     if audio.tags is None: audio.add_tags()
     if "lyrics" in patch or "syncedLyrics" in patch:
@@ -398,8 +415,10 @@ def write_vorbis(audio: Any, patch: dict[str, Any]) -> None:
         # Retain the conventional field for non-Navidrome readers. Navidrome's
         # current mapping ignores it, so LYRICS above is the compatibility key.
         set_or_delete(audio.tags, "syncedlyrics", synced)
+    for prefix in ("track", "disc"):
+        write_vorbis_pair(audio.tags, prefix, patch)
     for field, value in patch.items():
-        if field in {"lyrics", "syncedLyrics"}:
+        if field in {"lyrics", "syncedLyrics", "trackNumber", "trackTotal", "discNumber", "discTotal"}:
             continue
         if field in VORBIS_KEYS: set_or_delete(audio.tags, VORBIS_KEYS[field], value)
 
@@ -485,47 +504,101 @@ def write_mp4(audio: Any, patch: dict[str, Any]) -> None:
         else: tags["disk"] = [(int(number), int(total))]
 
 
-def read_image(path: str) -> tuple[bytes, str]:
-    data = Path(path).read_bytes()
-    if len(data) > 15 * 1024 * 1024: raise MetadataError("ARTWORK_TOO_LARGE", "Artwork must be 15 MB or smaller.")
-    if data.startswith(b"\x89PNG\r\n\x1a\n"): mime = "image/png"
-    elif data.startswith(b"\xff\xd8\xff"): mime = "image/jpeg"
-    else: raise MetadataError("UNSUPPORTED_ARTWORK", "Artwork must be a PNG or JPEG image.")
-    return data, mime
+def read_image(path: str, expected_hash: Optional[str] = None) -> tuple[bytes, str]:
+    limit = 15 * 1024 * 1024
+    with open(path, "rb") as stream:
+        if os.fstat(stream.fileno()).st_size > limit:
+            raise MetadataError("ARTWORK_TOO_LARGE", "Artwork must be 15 MB or smaller.")
+        data = stream.read(limit + 1)
+    if len(data) > limit:
+        raise MetadataError("ARTWORK_TOO_LARGE", "Artwork must be 15 MB or smaller.")
+    if expected_hash is not None and hashlib.sha256(data).hexdigest() != expected_hash:
+        raise MetadataError("ARTWORK_CHANGED", "Artwork changed after staging. Choose it again and review the preview.")
+    extension = Path(path).suffix.lower()
+    expected = {".png": "PNG", ".jpg": "JPEG", ".jpeg": "JPEG"}.get(extension)
+    if not expected:
+        raise MetadataError("UNSUPPORTED_ARTWORK", "Artwork must be a PNG or JPEG image.")
+    try:
+        with Image.open(io.BytesIO(data), formats=("JPEG", "PNG")) as image:
+            if image.format != expected or image.width * image.height > 64_000_000:
+                raise ValueError("Unexpected format or pixel count")
+            if expected == "PNG" and not data.endswith(b"\x00\x00\x00\x00IEND\xaeB\x60\x82"):
+                raise ValueError("Missing PNG end marker")
+            image.verify()
+        with Image.open(io.BytesIO(data), formats=(expected,)) as image:
+            image.load()
+    except (OSError, ValueError, SyntaxError, Image.DecompressionBombError, struct.error, IndexError) as exc:
+        raise MetadataError("INVALID_ARTWORK", "Artwork is damaged, mislabeled or exceeds 64 million pixels.") from exc
+    return data, "image/png" if expected == "PNG" else "image/jpeg"
 
 
 def update_artwork(audio: Any, family: str, operation: dict[str, Any]) -> None:
     mode = operation.get("mode")
-    if mode == "keep" or not mode: return
+    if mode in (None, "keep"):
+        return
+    if mode not in ("replace", "remove"):
+        raise MetadataError("INVALID_ARTWORK", "Unknown artwork operation.")
+    if mode == "replace":
+        data, mime = read_image(operation["path"], operation.get("imageHash"))
+        operation["imageHash"] = hashlib.sha256(data).hexdigest()
+        front = Picture()
+        front.type = 3
+        front.mime = mime
+        front.desc = "Front cover"
+        front.data = data
+    if audio.tags is None:
+        audio.add_tags()
+    tags = audio.tags
+    if family == "M4A":
+        if mode == "remove":
+            tags.pop("covr", None)
+        else:
+            if len(tags.get("covr", [])) > 1:
+                raise MetadataError("AMBIGUOUS_ARTWORK", "Multiple MP4 images have no cover roles. Replacement blocked.")
+            fmt = MP4Cover.FORMAT_PNG if mime == "image/png" else MP4Cover.FORMAT_JPEG
+            tags["covr"] = [MP4Cover(data, imageformat=fmt)]
+        return
+
     if family == "FLAC":
-        audio.clear_pictures()
-        if mode == "replace":
-            data, mime = read_image(operation["path"]); pic = Picture(); pic.type = 3; pic.mime = mime; pic.desc = "Front cover"; pic.data = data; audio.add_picture(pic)
+        pictures = audio.pictures
     elif family in {"MP3", "AIFF"}:
-        if audio.tags is None: audio.add_tags()
-        audio.tags.delall("APIC")
-        if mode == "replace":
-            data, mime = read_image(operation["path"]); audio.tags.add(APIC(encoding=3, mime=mime, type=3, desc="Front cover", data=data))
-    elif family == "M4A":
-        if audio.tags is None: audio.add_tags()
-        audio.tags.pop("covr", None)
-        if mode == "replace":
-            data, mime = read_image(operation["path"]); fmt = MP4Cover.FORMAT_PNG if mime == "image/png" else MP4Cover.FORMAT_JPEG; audio.tags["covr"] = [MP4Cover(data, imageformat=fmt)]
+        pictures = tags.getall("APIC")
     elif family in {"OGG", "OPUS"}:
-        if audio.tags is None: audio.add_tags()
-        try: del audio.tags["metadata_block_picture"]
-        except KeyError: pass
-        if mode == "replace":
-            data, mime = read_image(operation["path"]); pic = Picture(); pic.type = 3; pic.mime = mime; pic.desc = "Front cover"; pic.data = data
-            audio.tags["metadata_block_picture"] = [base64.b64encode(pic.write()).decode("ascii")]
+        encoded = tags.get("metadata_block_picture", [])
+        pictures = [Picture(base64.b64decode(item, validate=True)) for item in encoded] if mode == "replace" else []
     else:
         raise MetadataError("UNSUPPORTED_FORMAT", f"Artwork writing is not supported for {family}.")
 
+    if mode == "replace" and sum(pic.type == 3 for pic in pictures) > 1:
+        raise MetadataError("AMBIGUOUS_ARTWORK", "Multiple front covers found. Replacement blocked.")
+    keep = [i for i, pic in enumerate(pictures) if pic.type != 3] if mode == "replace" else []
+    if family == "FLAC":
+        audio.clear_pictures()
+        if mode == "replace":
+            audio.add_picture(front)
+        for index in keep:
+            audio.add_picture(pictures[index])
+    elif family in {"MP3", "AIFF"}:
+        tags.delall("APIC")
+        for index in keep:
+            tags.add(pictures[index])
+        if mode == "replace":
+            descriptions = {pictures[index].desc for index in keep}
+            while front.desc in descriptions:
+                front.desc += " "
+            tags.add(APIC(encoding=3, mime=mime, type=3, desc=front.desc, data=data))
+    elif mode == "replace":
+        tags["metadata_block_picture"] = [base64.b64encode(front.write()).decode("ascii")] + [
+            encoded[index] for index in keep
+        ]
+    else:
+        set_or_delete(tags, "metadata_block_picture", "")
 
-def _write_metadata_in_place(path: str, patch: dict[str, Any], artwork_operation: Optional[dict[str, Any]]) -> None:
+
+def _write_metadata_in_place(path: str, patch: dict[str, Any], artwork_operation: Optional[dict[str, Any]], stream=None) -> None:
     require_mutagen()
     extension = Path(path).suffix.lower()
-    audio = mutagen.File(path)
+    audio = mutagen.File(fileobj=stream, filename=path) if stream else mutagen.File(path)
     if audio is None: raise MetadataError("READ_FAILED", "The file is not a recognized audio container.")
     family = classify(audio, extension)
     if family not in {"FLAC", "MP3", "M4A", "OGG", "OPUS", "AIFF"}:
@@ -535,35 +608,51 @@ def _write_metadata_in_place(path: str, patch: dict[str, Any], artwork_operation
         elif family in {"MP3", "AIFF"}: write_id3(audio, patch)
         else: write_mp4(audio, patch)
         if artwork_operation: update_artwork(audio, family, artwork_operation)
-        audio.save()
+        if stream:
+            stream.seek(0)
+            audio.save(fileobj=stream)
+        else:
+            audio.save()
     except MetadataError: raise
     except Exception as exc:
-        raise MetadataError("WRITE_FAILED", f"Could not save metadata: {exc}") from exc
+        raise MetadataError("WRITE_FAILED", "Could not save metadata to the Output copy.") from exc
 
 
 def _verify_written_fields(record: dict[str, Any], patch: dict[str, Any]) -> None:
     for field, expected_value in patch.items():
+        if expected_value is None:
+            expected_value = [] if field in ARRAY_FIELDS else ""
         if record["metadata"].get(field) != expected_value:
             raise MetadataError("VERIFY_FAILED", f"Saved field did not read back correctly: {field}")
 
 
-def _verify_written_artwork(record: dict[str, Any], operation: Optional[dict[str, Any]]) -> None:
-    if not operation or operation.get("mode") in {None, "keep"}:
-        return
-    artwork = record.get("artwork") or []
-    if operation.get("mode") == "remove":
-        if artwork:
+def _verify_written_artwork(original: dict[str, Any], record: dict[str, Any],
+                            operation: Optional[dict[str, Any]]) -> None:
+    mode = (operation or {}).get("mode")
+    before = original["artwork"]
+    after = record["artwork"]
+    if mode == "remove":
+        if after:
             raise MetadataError("VERIFY_FAILED", "Embedded artwork was not removed correctly.")
         return
-    if operation.get("mode") == "replace":
-        expected_data, _ = read_image(operation["path"])
-        expected_hash = hashlib.sha256(expected_data).hexdigest()
-        if len(artwork) != 1 or artwork[0].get("imageHash") != expected_hash:
+    if mode == "replace":
+        covers = [pic for pic in after if pic["type"] == 3]
+        if len(covers) != 1 or covers[0]["imageHash"] != operation["imageHash"]:
             raise MetadataError("VERIFY_FAILED", "Embedded artwork did not read back correctly.")
+        before = [pic for pic in before if pic["type"] != 3]
+        after = [pic for pic in after if pic["type"] != 3]
+
+    def snapshot(items):
+        return sorted((pic["type"], pic["description"], pic["mime"], pic["imageHash"]) for pic in items)
+
+    if snapshot(before) != snapshot(after):
+        raise MetadataError("VERIFY_FAILED", "Artwork outside the selected operation changed.")
 
 
 def _flac_preservation_snapshot(path: str) -> tuple[dict[str, tuple[str, ...]], tuple[str, ...]]:
     """Capture every FLAC comment and picture, including fields the UI does not manage."""
+    if hasattr(path, "read"):
+        path.seek(0)
     audio = FLAC(path)
     tags = {
         str(key).casefold(): tuple(str(value) for value in values)
@@ -586,32 +675,113 @@ def _verify_flac_preservation(
         for field in patch
         if field in VORBIS_KEYS
     }
+    for prefix in ("track", "disc"):
+        if prefix + "Number" in patch or prefix + "Total" in patch:
+            changed_keys.update({prefix + "number", prefix + "total"})
     if "lyrics" in patch or "syncedLyrics" in patch:
         changed_keys.update({"lyrics", "unsyncedlyrics", "syncedlyrics"})
     for key, values in before_tags.items():
         if key not in changed_keys and after_tags.get(key) != values:
-            raise MetadataError("VERIFY_FAILED", f"An untouched FLAC metadata field changed: {key}")
+            raise MetadataError("VERIFY_FAILED", "An untouched FLAC metadata field changed.")
     if not artwork_operation or artwork_operation.get("mode") in {None, "keep"}:
         if after_pictures != before_pictures:
             raise MetadataError("VERIFY_FAILED", "Untouched FLAC artwork changed during metadata writing.")
 
 
-def _publish_without_overwrite(temporary_path: str, output_path: str) -> None:
-    """Atomically publish a same-filesystem temporary file without replacing anything."""
-    published = False
+def _identity(path: str) -> tuple[int, int, int, int]:
+    info = os.stat(path, follow_symlinks=False)
+    return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns
+
+
+def cleanup_temporary(paths: list[str]) -> list[str]:
+    warnings = []
+    for path in paths:
+        try:
+            os.unlink(path)
+        except FileNotFoundError:
+            continue
+        except OSError as exc:
+            warnings.append("Temporary file cleanup failed. Check the Output Folder.")
+    return warnings
+
+
+def publish_outputs(pairs: list[tuple[str, str]], transaction=None) -> dict[str, Any]:
+    """Link verified files without clobbering. Keep the temporary links as identity anchors."""
+    targets = [{"path": dst, "state": "pending"} for _, dst in pairs]
+    published = []
+    failure = None
+    warnings = []
+    linking = False
+    if transaction:
+        transaction.prepare()
     try:
-        os.link(temporary_path, output_path)
-        published = True
-        os.unlink(temporary_path)
-    except FileExistsError as exc:
-        raise MetadataError("OUTPUT_EXISTS", "The Output file already exists and was not overwritten.") from exc
-    except OSError as exc:
-        if published:
-            try: os.unlink(output_path)
-            except OSError: pass
-        if exc.errno == errno.ENOSPC:
-            raise MetadataError("OUTPUT_NO_SPACE", "There is not enough free space in the Output Folder.") from exc
-        raise MetadataError("PUBLISH_FAILED", f"Could not publish the completed Output file: {exc}") from exc
+        for index, ((temporary, destination), target) in enumerate(zip(pairs, targets)):
+            identity = _identity(temporary)
+            linking = True
+            if transaction:
+                transaction.link(index)
+            else:
+                os.link(temporary, destination)
+            linking = False
+            target["state"] = "published"
+            published.append((temporary, target, identity))
+            if transaction:
+                try:
+                    transaction.advance()
+                except (OSError, ValueError):
+                    if len(published) != len(pairs):
+                        raise
+                    warnings.append("All copies were published. Journal update failed. Select Output again to verify them.")
+        for _, target, identity in published:
+            if _identity(target["path"]) != identity:
+                raise OSError("Output changed during publication.")
+    except (OSError, ValueError) as exc:
+        failure = exc
+        for temporary, target, identity in reversed(published):
+            path = target["path"]
+            try:
+                if _identity(temporary) != identity or _identity(path) != identity:
+                    target["state"] = "replaced"
+                    continue
+                if transaction:
+                    # No conditional unlink by inode exists for a shared destination.
+                    continue
+                os.unlink(path)
+                target["state"] = "rolled_back"
+            except FileNotFoundError:
+                target["state"] = "missing"
+            except OSError:
+                target["state"] = "rollback_failed"
+
+    if not transaction:
+        warnings = cleanup_temporary([temporary for temporary, _ in pairs])
+    if failure:
+        if transaction:
+            warnings.append("Output needs review. Select the Output Folder again to reconcile the interrupted operation.")
+        for target in targets:
+            if target["state"] == "pending":
+                target["state"] = "existing" if os.path.lexists(target["path"]) else "not_published"
+        partial = any(t["state"] in {"published", "replaced", "rollback_failed", "missing"} for t in targets)
+        state = "partial" if partial else "rolled_back" if published else "not_published"
+        error = output_error(failure, linking=linking)
+        code = "PARTIAL_PUBLISH" if partial else error.code
+        message = str(error)
+        if partial:
+            message = "Could not publish all Output files. " + message
+        if warnings:
+            message += " " + " ".join(warnings)
+        raise MetadataError(code, message, {"state": state, "targets": targets, "warnings": warnings})
+    return {"state": "published", "targets": targets, "warnings": warnings}
+
+
+@contextmanager
+def _copy_source(path, source):
+    if source:
+        source.seek(0)
+        yield source
+    else:
+        with open(path, "rb") as stream:
+            yield stream
 
 
 def write_metadata(
@@ -620,11 +790,13 @@ def write_metadata(
     patch: dict[str, Any],
     artwork_operation: Optional[dict[str, Any]] = None,
     export_lrc_sidecar: bool = False,
+    transaction=None,
+    source_stream=None,
 ) -> dict[str, Any]:
     """Copy a source, patch the copy, verify it, and publish only to Output."""
     require_mutagen()
-    real_path = os.path.realpath(source_path)
-    source_stat = os.stat(real_path)
+    real_path = source_path if source_stream else os.path.realpath(source_path)
+    source_stat = os.fstat(source_stream.fileno()) if source_stream else os.stat(real_path)
     if not stat.S_ISREG(source_stat.st_mode):
         raise MetadataError("INVALID_PATH", "The audio path is not a regular file.")
 
@@ -644,49 +816,66 @@ def write_metadata(
         raise MetadataError("OUTPUT_OVERLAPS_SOURCE", "Output Folder must be separate from the source location.")
     if os.path.splitext(destination)[1].lower() != os.path.splitext(real_path)[1].lower():
         raise MetadataError("INVALID_OUTPUT_PATH", "Output must keep the source file extension.")
-    if os.path.lexists(destination):
-        raise MetadataError("OUTPUT_EXISTS", "The Output file already exists and was not overwritten.")
+    output = OutputPaths(output_parent)
+    output.check(destination)
 
-    original = read_metadata(real_path, include_artwork=False)
+    original = read_metadata(real_path, include_artwork=False, stream=source_stream)
     family = original["format"]
     if family not in {"FLAC", "MP3", "M4A", "OGG", "OPUS", "AIFF"}:
         raise MetadataError("READ_ONLY", f"{family} is read-only in this application.")
     synced_value = patch.get("syncedLyrics") if "syncedLyrics" in patch else None
     sidecar_required = bool(synced_value) and export_lrc_sidecar
     sidecar_path = os.path.splitext(destination)[0] + ".lrc" if sidecar_required else None
-    if sidecar_path and os.path.lexists(sidecar_path):
-        raise MetadataError("OUTPUT_EXISTS", "The Output LRC sidecar already exists and was not overwritten.")
+    if sidecar_path:
+        output.check(sidecar_path)
     if synced_value:
         validate_lrc(str(synced_value))
+    artwork_operation = dict(artwork_operation) if artwork_operation else None
     embedded_patch = dict(patch)
     verification_patch = embedded_patch
     try:
-        before = integrity_snapshot(real_path, family, original)
+        before = integrity_snapshot(source_stream or real_path, family, original)
     except IntegrityError as exc:
-        raise MetadataError("INTEGRITY_CHECK_UNAVAILABLE", f"Could not isolate the original audio payload: {exc}") from exc
+        raise MetadataError("INTEGRITY_CHECK_UNAVAILABLE", "Could not isolate the original audio payload.") from exc
 
     temporary_path = None
     sidecar_temporary_path = None
-    audio_published = False
     try:
-        descriptor, temporary_path = tempfile.mkstemp(
-            prefix=f".{Path(real_path).name}.metadata-", suffix=Path(real_path).suffix,
-            dir=output_parent,
-        )
-        os.close(descriptor)
+        if transaction:
+            descriptor, temporary_path = transaction.create(0)
+        else:
+            descriptor, temporary_path = tempfile.mkstemp(
+                prefix=".metadata-", suffix=Path(real_path).suffix,
+                dir=output_parent,
+            )
         try:
-            shutil.copy2(real_path, temporary_path)
-            os.chmod(temporary_path, source_stat.st_mode | stat.S_IWUSR)
+            if transaction or source_stream:
+                with os.fdopen(descriptor, "r+b") as stream, _copy_source(real_path, source_stream) as source:
+                    shutil.copyfileobj(source, stream)
+                    stream.seek(0)
+                    _write_metadata_in_place(temporary_path, embedded_patch, artwork_operation, stream)
+                    if os.name == "posix":
+                        os.fchmod(stream.fileno(), (source_stat.st_mode & 0o777) | stat.S_IWUSR)
+                    stream.flush()
+                    os.fsync(stream.fileno())
+            else:
+                os.close(descriptor)
+                shutil.copy2(real_path, temporary_path)
+                os.chmod(temporary_path, source_stat.st_mode | stat.S_IWUSR)
+                _write_metadata_in_place(temporary_path, embedded_patch, artwork_operation)
         except OSError as exc:
             if exc.errno == errno.ENOSPC:
                 raise MetadataError("OUTPUT_NO_SPACE", "There is not enough free space in the Output Folder.") from exc
-            raise MetadataError("COPY_FAILED", f"Could not copy the source file to Output: {exc}") from exc
-        _write_metadata_in_place(temporary_path, embedded_patch, artwork_operation)
+            raise MetadataError("COPY_FAILED", "Could not copy the source file to Output.") from exc
         candidate = read_metadata(temporary_path, include_artwork=True)
+        candidate.update(file_signature(temporary_path))
         _verify_written_fields(candidate, verification_patch)
-        _verify_written_artwork(candidate, artwork_operation)
+        for field, value in original["metadata"].items():
+            if field not in patch and candidate["metadata"].get(field) != value:
+                raise MetadataError("VERIFY_FAILED", f"An untouched metadata field changed: {field}")
+        _verify_written_artwork(original, candidate, artwork_operation)
         if family == "FLAC":
-            _verify_flac_preservation(real_path, temporary_path, embedded_patch, artwork_operation)
+            _verify_flac_preservation(source_stream or real_path, temporary_path, embedded_patch, artwork_operation)
         try:
             after = integrity_snapshot(temporary_path, family, candidate)
             assert_integrity(before, after)
@@ -694,60 +883,50 @@ def write_metadata(
             raise MetadataError("AUDIO_INTEGRITY_FAILED", str(exc)) from exc
 
         # Windows needs write access on the handle used to flush the file.
-        with open(temporary_path, "r+b") as candidate_file:
-            os.fsync(candidate_file.fileno())
+        if not transaction:
+            with open(temporary_path, "r+b") as candidate_file:
+                os.fsync(candidate_file.fileno())
         current_stat = os.stat(real_path)
         original_identity = (source_stat.st_dev, source_stat.st_ino, source_stat.st_size, source_stat.st_mtime_ns)
         current_identity = (current_stat.st_dev, current_stat.st_ino, current_stat.st_size, current_stat.st_mtime_ns)
         if current_identity != original_identity:
             raise MetadataError("FILE_CHANGED", "The file changed while metadata was being prepared. Re-read it before saving.")
         if sidecar_path:
-            descriptor, sidecar_temporary_path = tempfile.mkstemp(
-                prefix=f".{Path(sidecar_path).name}.lyrics-", suffix=".lrc", dir=output_parent,
-            )
+            if transaction:
+                descriptor, sidecar_temporary_path = transaction.create(1)
+            else:
+                descriptor, sidecar_temporary_path = tempfile.mkstemp(
+                    prefix=".lyrics-", suffix=".lrc", dir=output_parent,
+                )
             with os.fdopen(descriptor, "w", encoding="utf-8", newline="\n") as sidecar_file:
                 sidecar_file.write(str(synced_value))
                 sidecar_file.flush()
                 os.fsync(sidecar_file.fileno())
             if Path(sidecar_temporary_path).read_text(encoding="utf-8") != str(synced_value):
                 raise MetadataError("VERIFY_FAILED", "The LRC sidecar did not read back correctly.")
-        _publish_without_overwrite(temporary_path, destination)
-        temporary_path = None
-        audio_published = True
+        pairs = [(temporary_path, destination)]
         if sidecar_path:
-            try:
-                _publish_without_overwrite(sidecar_temporary_path, sidecar_path)
-                sidecar_temporary_path = None
-            except Exception:
-                try: os.unlink(destination)
-                except OSError: pass
-                audio_published = False
-                raise
+            pairs.append((sidecar_temporary_path, sidecar_path))
+        temporary_path = sidecar_temporary_path = None
+        candidate["publication"] = publish_outputs(pairs, transaction)
         try:
             directory_fd = os.open(output_parent, os.O_RDONLY)
-            try: os.fsync(directory_fd)
-            finally: os.close(directory_fd)
+            try:
+                os.fsync(directory_fd)
+            finally:
+                os.close(directory_fd)
         except OSError:
-            pass  # Directory fsync is unavailable on some supported platforms.
+            candidate["publication"]["warnings"].append("Output directory sync failed. Check the Output Folder.")
         candidate["absolutePath"] = destination
-        candidate.update(file_signature(destination))
         candidate["lyricsSidecarPath"] = sidecar_path
         return candidate
-    except MetadataError:
-        raise
     except OSError as exc:
         code = "OUTPUT_NO_SPACE" if exc.errno == errno.ENOSPC else "WRITE_FAILED"
-        raise MetadataError(code, f"Could not create the Output file: {exc}") from exc
+        raise MetadataError(code, "Could not create the Output file.") from exc
     finally:
-        if temporary_path:
-            try: os.unlink(temporary_path)
-            except FileNotFoundError: pass
-        if sidecar_temporary_path:
-            try: os.unlink(sidecar_temporary_path)
-            except FileNotFoundError: pass
-        if audio_published and sidecar_path and not os.path.exists(sidecar_path):
-            try: os.unlink(destination)
-            except OSError: pass
+        warnings = [] if transaction else cleanup_temporary([path for path in (temporary_path, sidecar_temporary_path) if path])
+        if warnings:
+            raise MetadataError("CLEANUP_FAILED", " ".join(warnings), {"state": "not_published", "warnings": warnings})
 
 
 def staged_artwork(path: str) -> dict[str, Any]:

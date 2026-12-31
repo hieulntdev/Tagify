@@ -10,6 +10,7 @@ from __future__ import annotations
 import hashlib
 import os
 import struct
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, BinaryIO, Iterator
 
@@ -18,9 +19,23 @@ class IntegrityError(Exception):
     """Raised when an audio payload cannot be isolated safely."""
 
 
+@contextmanager
+def _read_audio(source):
+    if hasattr(source, "read"):
+        source.seek(0)
+        yield source
+    else:
+        with open(source, "rb") as stream:
+            yield stream
+
+
+def _size(source):
+    return os.fstat(source.fileno()).st_size if hasattr(source, "fileno") else os.path.getsize(source)
+
+
 def _hash_regions(path: str, regions: list[tuple[int, int]], domain: bytes) -> str:
     digest = hashlib.sha256(domain)
-    with open(path, "rb") as source:
+    with _read_audio(path) as source:
         for offset, length in regions:
             if offset < 0 or length < 0:
                 raise IntegrityError("Invalid audio payload boundary.")
@@ -43,9 +58,9 @@ def _synchsafe(value: bytes) -> int:
 
 
 def _mp3_regions(path: str) -> list[tuple[int, int]]:
-    size = os.path.getsize(path)
+    size = _size(path)
     start, end = 0, size
-    with open(path, "rb") as source:
+    with _read_audio(path) as source:
         header = source.read(10)
         if header.startswith(b"ID3"):
             tag_size = _synchsafe(header[6:10])
@@ -75,8 +90,8 @@ def _mp3_regions(path: str) -> list[tuple[int, int]]:
 
 
 def _flac_regions(path: str) -> list[tuple[int, int]]:
-    size = os.path.getsize(path)
-    with open(path, "rb") as source:
+    size = _size(path)
+    with _read_audio(path) as source:
         prefix = source.read(10)
         start = 0
         if prefix.startswith(b"ID3"):
@@ -126,8 +141,8 @@ def _iter_mp4_atoms(source: BinaryIO, end: int) -> Iterator[tuple[bytes, int, in
 
 
 def _mp4_regions(path: str) -> list[tuple[int, int]]:
-    size = os.path.getsize(path)
-    with open(path, "rb") as source:
+    size = _size(path)
+    with _read_audio(path) as source:
         regions = [(offset, length) for kind, offset, length in _iter_mp4_atoms(source, size) if kind == b"mdat"]
     if not regions or not any(length for _, length in regions):
         raise IntegrityError("MP4/M4A contains no media payload atom.")
@@ -135,8 +150,8 @@ def _mp4_regions(path: str) -> list[tuple[int, int]]:
 
 
 def _iff_regions(path: str, form: bytes, chunk_name: bytes, byteorder: str) -> list[tuple[int, int]]:
-    size = os.path.getsize(path)
-    with open(path, "rb") as source:
+    size = _size(path)
+    with _read_audio(path) as source:
         header = source.read(12)
         if len(header) != 12 or header[:4] != form:
             raise IntegrityError(f"Invalid {form.decode('ascii', 'replace')} container.")
@@ -172,7 +187,7 @@ def _ogg_digest(path: str) -> str:
     digest = hashlib.sha256(b"music-metadata-editor:ogg-packets:v1\0")
     streams: dict[int, dict[str, Any]] = {}
     recognized = 0
-    with open(path, "rb") as source:
+    with _read_audio(path) as source:
         while True:
             header = source.read(27)
             if not header:

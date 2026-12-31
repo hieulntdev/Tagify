@@ -39,6 +39,33 @@ test('pagination defaults to 50 and clamps pages without discarding records or s
   state.records = []; state.selectedIds.clear(); state.currentPage = 1; state.pageSize = DEFAULT_PAGE_SIZE;
 });
 
+test('default ordering follows source changes while draft titles stay on their original page', async () => {
+  const { state, pagedRecords, getRecord, replaceRecord, setDraftField } = await stateModule;
+  state.records = Array.from({ length: 51 }, (_, index) => ({
+    fileId: String(index), absolutePath: `/${index}.flac`, metadata: { title: `Đường ${index}` }
+  }));
+  try {
+    state.currentPage = 2;
+    assert.equal(pagedRecords().records[0].fileId, '50');
+    setDraftField('50', 'title', 'A');
+    assert.equal(pagedRecords().records[0].fileId, '50');
+    const updated = { ...getRecord('50'), status: { matchStatus: 'skip' } };
+    replaceRecord(updated, false);
+    assert.equal(pagedRecords().records[0], updated);
+    assert.equal(getRecord('50'), updated);
+    replaceRecord({ ...updated, metadata: { title: 'A' } }, false);
+    assert.equal(pagedRecords().records[0].fileId, '49');
+    state.records[0].metadata.title = 'Z';
+    assert.equal(pagedRecords().records[0].fileId, '0');
+    state.records.reverse();
+    assert.equal(getRecord('50'), state.records[0]);
+  } finally {
+    state.drafts.clear();
+    state.records = [];
+    state.currentPage = 1;
+  }
+});
+
 test('library search and list filter both match across metadata fields', async () => {
   const { state, pagedRecords } = await stateModule;
   const records = [

@@ -6,8 +6,8 @@ const events = new Channel(({ channel, payload }) => {
   if (channel === 'app:close-requested' && !listeners.has(channel)) pendingClose = true;
   for (const handler of listeners.get(channel) || []) handler(payload);
 });
-const eventSubscription = tauriInvoke('music_events', { events }).catch((error) => {
-  console.error('Could not subscribe to application events:', error);
+const eventSubscription = tauriInvoke('music_events', { events }).catch(() => {
+  console.error('Could not subscribe to application events.');
 });
 
 const ready = (async () => {
@@ -35,7 +35,7 @@ Object.defineProperty(window, 'musicApp', { value: Object.freeze({
   app: Object.freeze({
     diagnostics: () => invoke('app:diagnostics'),
     clearCache: () => invoke('cache:clear'),
-    status: () => invoke('app:status'),
+    status: () => invoke('app:status', { deferCredentials: true }),
     setTheme: (theme) => invoke('app:set-theme', theme),
     openDataDirectory: () => invoke('app:open-data-directory'),
     openRepository: () => invoke('app:open-repository'),
@@ -57,6 +57,7 @@ Object.defineProperty(window, 'musicApp', { value: Object.freeze({
   library: Object.freeze({
     pickFiles: () => invoke('library:pick-files'),
     pickFolder: () => invoke('library:pick-folder'),
+    clear: () => invoke('library:clear'),
     resetForImport: (paths) => invoke('library:reset-for-import', { paths }),
     scan: (request) => invoke('library:scan', request),
     list: () => invoke('library:list'),
@@ -67,7 +68,8 @@ Object.defineProperty(window, 'musicApp', { value: Object.freeze({
     get: (fileId) => invoke('metadata:get', { fileId }),
     markReviewed: (fileId) => invoke('metadata:mark-reviewed', { fileId }),
     preview: (request) => invoke('metadata:preview', request),
-    save: (previewId) => invoke('metadata:save', { previewId })
+    save: (previewId) => invoke('metadata:save', { previewId }),
+    retryAudit: (auditId) => invoke('metadata:retry-audit', { auditId })
   }),
   batch: Object.freeze({
     preview: (request) => invoke('batch:preview', request),

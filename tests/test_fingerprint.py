@@ -1,4 +1,3 @@
-import io
 import json
 import os
 import stat
@@ -15,17 +14,6 @@ sys.path.insert(0, str(ROOT / "backend"))
 
 from metadata.formats import MetadataError
 import worker
-
-
-class _Response:
-    def __init__(self, payload):
-        self.payload = payload
-
-    def __enter__(self):
-        return io.BytesIO(json.dumps(self.payload).encode("utf-8"))
-
-    def __exit__(self, *_args):
-        return False
 
 
 class FingerprintTests(unittest.TestCase):
@@ -89,7 +77,7 @@ class FingerprintTests(unittest.TestCase):
             self.assertEqual(caught.exception.code, "FINGERPRINT_TIMEOUT")
 
     def test_acoustid_requires_key_without_sending_request(self):
-        with mock.patch.object(worker.urllib.request, "urlopen") as request:
+        with mock.patch.object(worker, "acoustid_response") as request:
             with self.assertRaises(MetadataError) as caught:
                 worker.acoustid({"duration": 42, "fingerprint": "AQAD-test"})
         self.assertEqual(caught.exception.code, "API_KEY_MISSING")
@@ -97,7 +85,7 @@ class FingerprintTests(unittest.TestCase):
 
     def test_acoustid_posts_fingerprint_and_preserves_multiple_results(self):
         payload = {"status": "ok", "results": [{"score": .9, "recordings": [{"id": "one"}]}, {"score": .8, "recordings": [{"id": "two"}]}]}
-        with mock.patch.object(worker.urllib.request, "urlopen", return_value=_Response(payload)) as urlopen:
+        with mock.patch.object(worker, "acoustid_response", return_value=json.dumps(payload).encode("utf-8")) as urlopen:
             result = worker.acoustid({"apiKey": "secret-key", "duration": 42, "fingerprint": "AQAD-test"})
         self.assertEqual(len(result["results"]), 2)
         request = urlopen.call_args.args[0]
@@ -107,7 +95,7 @@ class FingerprintTests(unittest.TestCase):
 
     def test_acoustid_rate_limit_is_distinct(self):
         error = urllib.error.HTTPError("https://api.acoustid.org/v2/lookup", 429, "rate", {}, None)
-        with mock.patch.object(worker.urllib.request, "urlopen", side_effect=error):
+        with mock.patch.object(worker, "acoustid_response", side_effect=error):
             with self.assertRaises(MetadataError) as caught:
                 worker.acoustid({"apiKey": "secret-key", "duration": 42, "fingerprint": "AQAD-test"})
         self.assertEqual(caught.exception.code, "RATE_LIMITED")

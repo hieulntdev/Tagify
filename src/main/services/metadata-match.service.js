@@ -1,5 +1,8 @@
 'use strict';
 
+const { providerRequest } = require('./provider-http');
+const { AppError, publicError } = require('../../shared/schemas');
+
 const { userAgent: appUserAgent } = require('../application');
 
 const { setTimeout: delay } = require('node:timers/promises');
@@ -116,7 +119,7 @@ function mergeCandidates(candidates) {
 }
 
 class HttpMetadataProvider {
-  constructor({ providerId, displayName, minInterval = 250, timeout = 12000, retries = 2, fetchImpl = globalThis.fetch }) {
+  constructor({ providerId, displayName, minInterval = 250, timeout = 12000, retries = 2, fetchImpl }) {
     this.providerId = providerId;
     this.displayName = displayName;
     this.minInterval = minInterval;
@@ -143,24 +146,22 @@ class HttpMetadataProvider {
           this.lastRequest = Date.now();
           const timeout = AbortSignal.timeout(this.timeout);
           const combined = signal ? AbortSignal.any([signal, timeout]) : timeout;
-          const response = await this.fetchImpl(url, { signal: combined, headers: { Accept: 'application/json', ...headers } });
+          const response = await providerRequest(this.providerId, url, { signal: combined, headers: { Accept: 'application/json', ...headers }, fetchImpl: this.fetchImpl });
           if (response.ok) return await response.json();
-          const error = new Error(`${this.displayName} returned HTTP ${response.status}.`);
-          error.code = response.status === 429 ? 'RATE_LIMIT' : response.status >= 500 ? 'PROVIDER_UNAVAILABLE' : 'NETWORK_ERROR';
+          const code = response.status === 429 ? 'RATE_LIMIT' : response.status >= 500 ? 'PROVIDER_UNAVAILABLE' : 'NETWORK_ERROR';
+          const error = new AppError(code, `${this.displayName} returned HTTP ${response.status}.`);
           if (response.status !== 429 && response.status < 500) throw error;
           lastError = error;
         } catch (error) {
           if (signal?.aborted) throw error;
           lastError = error;
-          if (error?.code === 'NETWORK_ERROR') throw error;
+          if (error instanceof AppError) throw error;
         }
       }
-      const error = lastError || new Error(`${this.displayName} request failed.`);
-      if (typeof error.code === 'string') throw error;
-      const timedOut = error.name === 'TimeoutError';
-      throw Object.assign(new Error(timedOut ? `${this.displayName} request timed out.` : error.message, { cause: error }), {
-        code: timedOut ? 'PROVIDER_TIMEOUT' : 'PROVIDER_UNAVAILABLE'
-      });
+      if (lastError instanceof AppError) throw lastError;
+      const timedOut = lastError?.name === 'TimeoutError';
+      throw new AppError(timedOut ? 'PROVIDER_TIMEOUT' : 'PROVIDER_UNAVAILABLE',
+        timedOut ? `${this.displayName} request timed out.` : `${this.displayName} request failed.`);
     });
     this.queue = task.catch(() => {});
     return task;
@@ -219,24 +220,24 @@ class DeezerProvider extends HttpMetadataProvider {
 }
 
 class DiscogsProvider extends HttpMetadataProvider {
-  constructor(getSettings, options = {}) {
+  constructor(getCredential, options = {}) {
     super({ providerId: 'discogs', displayName: 'Discogs', minInterval: 1100, ...options });
-    this.getSettings = getSettings;
+    this.getCredential = getCredential;
   }
-  isAvailable() {
-    return this.getSettings()?.discogsToken
-      ? { available: true }
-      : { available: false, reason: 'Discogs token is not configured.' };
+  isAvailable(credentials) {
+    return credentialAvailability(credentials, 'discogsToken', 'Discogs token is not configured.');
   }
   async searchTrack(record, context = {}) {
-    const token = this.getSettings()?.discogsToken;
-    if (!token) return [];
     const metadata = record?.metadata || {};
     const parameters = new URLSearchParams({ type: 'release', per_page: '8' });
     if (metadata.title) parameters.set('track', metadata.title);
     if (artists(metadata.artist).length) parameters.set('artist', artists(metadata.artist).join(' '));
     if (metadata.album) parameters.set('release_title', metadata.album);
     if (![...parameters.keys()].some((key) => !['type', 'per_page'].includes(key))) return [];
+    context.signal?.throwIfAborted();
+    const token = await this.getCredential('discogsToken');
+    if (!token) return [];
+    context.signal?.throwIfAborted();
     const data = await this.requestJson(`https://api.discogs.com/database/search?${parameters}`, {
       ...context, headers: { Authorization: `Discogs token=${token}`, 'User-Agent': appUserAgent }
     });
@@ -264,29 +265,35 @@ function skippedMatch(record) {
   };
 }
 
+function credentialAvailability(credentials, key, missing) {
+  if (credentials[key]) return { available: true };
+  return { available: false, reason: credentials[key] === null
+    ? credentials.credentialError?.message || 'The system credential store is unavailable.'
+    : missing };
+}
+
 class MetadataMatchService {
-  constructor({ musicBrainz, getSettings, providers } = {}) {
-    this.getSettings = getSettings || (() => ({}));
+  constructor({ musicBrainz, checkCredentials = () => ({}), getCredential = () => null, providers } = {}) {
+    this.checkCredentials = checkCredentials;
     this.providers = providers || [
       new MusicBrainzProvider(musicBrainz),
       new ITunesProvider(),
       new DeezerProvider(),
-      new DiscogsProvider(this.getSettings)
+      new DiscogsProvider(getCredential)
     ];
     this.searchCache = new Map();
     this.pendingSearches = new Map();
     this.failedSearches = new WeakMap();
   }
 
-  providerStatuses() {
+  async providerStatuses() {
+    const credentials = await this.checkCredentials();
     const statuses = this.providers.map((provider) => ({
-      providerId: provider.providerId, displayName: provider.displayName, ...provider.isAvailable()
+      providerId: provider.providerId, displayName: provider.displayName, ...provider.isAvailable(credentials)
     }));
-    const settings = this.getSettings() || {};
     statuses.push({
       providerId: 'acoustid', displayName: 'AcoustID', mode: 'fingerprint',
-      available: Boolean(settings.acoustIdApiKey),
-      reason: settings.acoustIdApiKey ? null : 'AcoustID API key is not configured.'
+      ...credentialAvailability(credentials, 'acoustIdApiKey', 'AcoustID API key is not configured.')
     });
     return statuses;
   }
@@ -338,7 +345,9 @@ class MetadataMatchService {
         const metadata = filenameMetadata(original, query);
         return { record: { ...record, metadata }, metadata };
       });
-    const available = this.providers.filter((provider) => provider.isAvailable().available);
+    const credentials = await this.checkCredentials();
+    signal?.throwIfAborted();
+    const available = this.providers.filter((provider) => provider.isAvailable(credentials).available);
     const settled = await Promise.allSettled(available.map(async (provider) => {
       const raw = [];
       let successfulQuery = false;
@@ -369,8 +378,7 @@ class MetadataMatchService {
       else providerErrors.push({
         providerId: available[index].providerId,
         source: available[index].displayName,
-        code: result.reason?.code || 'PROVIDER_ERROR',
-        message: result.reason?.message || `${available[index].displayName} failed.`
+        ...publicError(result.reason, 'PROVIDER_ERROR')
       });
     });
     return {

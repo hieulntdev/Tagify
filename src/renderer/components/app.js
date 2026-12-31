@@ -17,6 +17,7 @@ let renamePreviewVersion = 0;
 let artworkPending = false;
 let outputPickerPending = false;
 const metadataReads = new WeakSet();
+let inspectedArtwork;
 let previewAction = null;
 let logRows = 0;
 let logScrollFrame = null;
@@ -132,8 +133,29 @@ async function chooseOutputFolder() {
   state.currentPreview = null; resetRenamePreview();
   if ($('#previewDialog').open) $('#previewDialog').close();
   renderOutputFolder();
-  log(`Output Folder selected: ${result.path}`);
-  toast('Output Folder saved.', 'success');
+  log('Output Folder selected.');
+  if (!reportRecovery(result.recovery)) toast('Output Folder selected.', 'success');
+}
+
+function reportRecovery(recovery, startup = false) {
+  if (!recovery) return false;
+  const { pending, unavailable, partial, unresolved, completed, aborted, auditFailed, auditUnknown } = recovery;
+  const messages = [];
+  if (unavailable) messages.push('Output recovery is unavailable or busy. Select the folder again later.');
+  if (pending) messages.push(`${pending} interrupted Output operation(s) need review. Select the original Output Folder to check the copies.`);
+  if (partial) messages.push(`${partial} partially published operation(s). Existing copies were kept. Check Output before retrying.`);
+  if (unresolved) messages.push(`${unresolved} operation(s) could not be verified. Check Output before retrying.`);
+  if (auditFailed) messages.push(`${auditFailed} verified operation(s) had an audit log failure.`);
+  if (auditUnknown) messages.push(`${auditUnknown} verified operation(s) have an unknown audit status.`);
+  if (completed || aborted) log(`Output recovery verified ${completed} completed and ${aborted} unpublished operation(s).`);
+  if (messages.length) {
+    const message = messages.join(' ');
+    issue(message, startup ? 'RECOVERY_PENDING' : 'RECOVERY_REVIEW');
+    toast(message, 'error');
+  } else if (completed || aborted) {
+    toast('Output recovery completed.', 'success');
+  }
+  return messages.length > 0 || Boolean(completed || aborted);
 }
 
 function renderIssues() {
@@ -276,9 +298,17 @@ function artworkMarkup(target, artwork, staged) {
   }
 }
 
+function releasePreviews(artwork) {
+  for (const item of artwork || []) delete item.previewDataUrl;
+}
+
 function renderInspector(record) {
   $('.inspector-bar').hidden = !record;
   if (!record) {
+    releasePreviews(inspectedArtwork);
+    inspectedArtwork = null;
+    $('#artworkPreview').replaceChildren();
+    $('#largeArtwork').replaceChildren();
     setInspectorExpanded(false);
     return;
   }
@@ -297,6 +327,10 @@ function renderInspector(record) {
 }
 
 function fillEditor(record) {
+  if (inspectedArtwork !== record.artwork) {
+    releasePreviews(inspectedArtwork);
+    inspectedArtwork = record.artwork;
+  }
   const metadata = metadataFor(record.fileId);
   for (const input of $$('#metadataForm [name]')) {
     const field = input.dataset.mirror || input.name.replace(/_copy$/, '');
@@ -342,6 +376,7 @@ async function activateTrack(fileId) {
     }, 'Reading full metadata…');
     metadataReads.delete(existing);
     if (!fresh || getRecord(fileId) !== existing) return;
+    if (state.activeId !== fileId) releasePreviews(fresh.artwork);
     replaceRecord(fresh, false, false);
     if (state.activeId === fileId) fillEditor(fresh);
     else renderSummary();
@@ -549,7 +584,7 @@ async function searchLyrics(fileId = state.activeId) {
   } catch (error) {
     if (lyricsRequests.get(fileId) !== metadata) return;
     info.status = 'failed'; info.lastError = { code: error.code, message: error.message };
-    issue(`${getRecord(fileId)?.absolutePath}: ${error.message}`, error.code); toast(error.message, 'error');
+    issue(`${filenameFor(getRecord(fileId))}: ${error.message}`, error.code); toast(error.message, 'error');
   } finally {
     if (lyricsRequests.get(fileId) === metadata) lyricsRequests.delete(fileId);
     if (state.activeId === fileId) renderLyrics(getRecord(fileId));
@@ -750,14 +785,14 @@ async function stageBatchArtwork() {
 }
 
 async function removeBatchArtwork() {
-  if (await confirmAction('Remove artwork?', 'This replaces the staged batch artwork and removes embedded artwork from the selected Output copies.', 'Remove artwork') !== 'confirm') return;
+  if (await confirmAction('Remove artwork?', 'This replaces the staged batch artwork and removes all embedded images from the selected Output copies.', 'Remove artwork') !== 'confirm') return;
   state.batchArtworkOperation = { mode: 'remove' }; $('#batchArtworkStatus').textContent = 'CLEAR (remove embedded artwork)';
 }
 
 async function removeArtwork() {
   const id = state.activeId;
   if (!id) return;
-  if (await confirmAction('Remove artwork?', 'This replaces any staged artwork and removes embedded artwork from the pending Output copy.', 'Remove artwork') !== 'confirm') return;
+  if (await confirmAction('Remove artwork?', 'This replaces any staged artwork and removes all embedded images from the pending Output copy.', 'Remove artwork') !== 'confirm') return;
   if (state.activeId !== id) return;
   setDraftArtwork(id, { mode: 'remove' });
   fillEditor(getRecord(id));
@@ -825,6 +860,7 @@ export function showPreview(preview, type) {
     name.textContent = entry.path.split(/[\\/]/).pop() || entry.path; name.title = `${entry.path}${entry.outputPath ? ` → ${entry.outputPath}` : ''}`;
     const status = document.createElement('span'); status.dataset.previewStatus = entry.fileId;
     status.className = `preview-file-status ${initialStatus}`; status.textContent = PREVIEW_STATUS_LABELS[initialStatus];
+    if (entry.outputError) status.title = entry.outputError.message;
     header.append(name, status); group.append(header);
     if (entry.changes.length) {
       const headings = document.createElement('div'); headings.className = 'preview-change-header';
@@ -846,6 +882,18 @@ export function showPreview(preview, type) {
   $('#confirmSave').disabled = !changes.length || (type === 'metadata' && (Boolean(preview.conflicts) || warnings.length > 0)); $('#previewDialog').showModal();
 }
 
+function reportPublicationWarnings(result) {
+  const warnings = result.publication?.warnings || [];
+  for (const warning of warnings) {
+    issue(warning, result.audit?.state === 'failed' ? 'AUDIT_FAILED' : 'OUTPUT_WARNING');
+  }
+  if (warnings.length) {
+    exitAfterSave = false;
+    toast(warnings.join(' '), 'error');
+  }
+  return warnings.length > 0;
+}
+
 async function confirmPreview() {
   const preview = state.currentPreview; if (!preview || state.isSaving) return;
   state.isSaving = true;
@@ -860,7 +908,10 @@ async function confirmPreview() {
         if (result.sourceRecord) replaceRecord(result.sourceRecord);
         setPreviewItemStatus(preview.entries[0].fileId, result.unchanged ? 'skipped' : 'saved');
         if (result.unchanged) toast('No changes to save.');
-        else { log(`Saved and verified Output copy: ${result.outputPath}`); toast('Output copy saved and verified. Source unchanged.', 'success'); }
+        else {
+          log('Saved and verified Output copy.');
+          if (!reportPublicationWarnings(result)) toast('Output copy saved and verified. Source unchanged.', 'success');
+        }
         if (state.activeId) fillEditor(getRecord(state.activeId));
       } else setPreviewItemStatus(preview.entries[0].fileId, 'failed');
       renderPreviewProgress();
@@ -916,9 +967,36 @@ async function previewBatch(fileIds = saveSelection().fileIds) {
   if (preview && fileIds.every((fileId) => getRecord(fileId))) showPreview(preview, 'batch');
 }
 
-async function previewSave(forceBatch = false) {
+async function previewExitDrafts(items) {
+  const type = items.length === 1 ? 'metadata' : 'batch';
+  const preview = await guarded(async () => {
+    const result = unwrap(await window.musicApp[type].preview(type === 'metadata' ? items[0] : { items }));
+    const matches = result.entries.length === items.length && result.entries.every((entry, index) => {
+      const item = items[index];
+      const patch = { ...entry.patch };
+      if (entry.exportLrcSidecar && !Object.hasOwn(item.patch, 'syncedLyrics')
+          && patch.syncedLyrics === getRecord(item.fileId)?.metadata?.syncedLyrics) {
+        delete patch.syncedLyrics;
+      }
+      return entry.fileId === item.fileId && entry.changes.length > 0
+        && JSON.stringify(patch) === JSON.stringify(item.patch)
+        && (entry.artworkOperation?.mode || null) === (item.artworkOperation?.mode || null)
+        && entry.artworkOperation?.imageHash === item.artworkOperation?.imageHash;
+    });
+    if (!matches || JSON.stringify(batchSnapshot(items.map((item) => item.fileId))) !== JSON.stringify(items)) {
+      throw Object.assign(new Error('Drafts changed. Review the changes again before quitting.'), { code: 'DRAFT_CHANGED' });
+    }
+    return result;
+  }, 'Preparing draft preview before quitting…');
+  if (preview) {
+    showPreview(preview, type);
+    exitAfterSave = true;
+  }
+}
+
+async function previewSave(forceBatch = false, exitItems = null) {
   if (controlsLocked || previewPending || state.isSaving || artworkPending || outputPickerPending) return;
-  const targets = saveSelection();
+  const targets = exitItems ? { fileIds: exitItems.map((item) => item.fileId), hasChanges: true } : saveSelection();
   if ((!targets.hasChanges && !forceBatch) || !requireOutputFolder()) return;
   if (targets.fileIds.length > MAX_BATCH_SAVE_TRACKS) {
     const message = `Preview & Save supports at most ${MAX_BATCH_SAVE_TRACKS} tracks at a time. ${targets.fileIds.length} are currently selected.`;
@@ -934,7 +1012,8 @@ async function previewSave(forceBatch = false) {
   previewPending = true;
   renderSummary();
   try {
-    if (forceBatch || targets.mode === 'batch') await previewBatch(targets.fileIds);
+    if (exitItems) await previewExitDrafts(exitItems);
+    else if (forceBatch || targets.mode === 'batch') await previewBatch(targets.fileIds);
     else await previewMetadata(targets.fileIds[0]);
   } finally {
     previewPending = false;
@@ -948,7 +1027,8 @@ function syncPreviewSaveJob(job) {
     const status = job.itemStatuses?.[entry.fileId];
     if (!status) continue;
     const error = (job.errors || []).find((item) => item.path === entry.path);
-    setPreviewItemStatus(entry.fileId, status, error ? `${error.code}: ${error.message}` : '');
+    const warnings = job.results?.[entry.fileId]?.publication?.warnings || [];
+    setPreviewItemStatus(entry.fileId, status, error ? `${error.code}: ${error.message}` : warnings.join(' '));
   }
   renderPreviewProgress(job);
 }
@@ -1001,7 +1081,6 @@ function updateJob(job) {
   else cancellingJobs.delete(job.id);
   if (job.type === 'batch-save') {
     state.isSaving = running;
-    if (!running && job.id === previewJobId) finishExitSave(job.state === 'completed' && job.saved === job.total);
   }
   const displayedJob = [...activeJobs.values()].find((item) => item.type === 'metadata-auto-apply') || [...activeJobs.values()].at(-1) || job;
   renderJob(displayedJob);
@@ -1025,7 +1104,8 @@ function updateJob(job) {
       log(`${matching ? 'Auto Match' : 'Lyrics lookup'} ${job.state}: ${job.matched || 0} matched, ${job.noMatch || 0} without a match, ${skipped}${job.failed || 0} failed, ${job.cancelled || 0} cancelled.`);
     } else {
       log(`Batch ${job.state}: ${job.saved} saved, ${job.failed} failed, ${job.conflict} conflict.`);
-      const incomplete = job.skipped > 0 || job.failed > 0 || job.conflict > 0 || job.state === 'canceled';
+      const incomplete = job.skipped > 0 || job.failed > 0 || job.conflict > 0 || job.state === 'canceled'
+        || Object.values(job.results || {}).some((result) => result.publication?.warnings?.length);
       const message = `Batch ${job.state}: ${job.saved} saved, ${job.skipped} skipped, ${job.failed} failed, ${job.conflict} conflict.`;
       toast(message, incomplete ? 'error' : 'success');
     }
@@ -1045,8 +1125,12 @@ function updateJob(job) {
     const key = `${job.id}:${result.outputPath}`;
     if (!reportedJobOutputs.has(key)) {
       reportedJobOutputs.add(key);
-      log(`Saved and verified Output copy: ${result.outputPath}`);
+      log('Saved and verified Output copy.');
+      reportPublicationWarnings(result);
     }
+  }
+  if (!running && job.type === 'batch-save' && job.id === previewJobId) {
+    finishExitSave(job.state === 'completed' && job.saved === job.total);
   }
   if (wasSaving !== state.isSaving) renderSummary();
 }
@@ -1512,7 +1596,7 @@ async function generateRename() {
     const name = document.createElement('span'); name.textContent = item.to.split(/[\\/]/).pop();
     result.append(name);
     if (item.collision) {
-      const conflict = document.createElement('strong'); conflict.className = 'rename-conflict'; conflict.textContent = 'Conflict';
+      const conflict = document.createElement('strong'); conflict.className = 'rename-conflict'; conflict.textContent = item.outputError?.message || 'Conflict';
       result.append(conflict);
     }
     row.append(from, icon('arrow'), result); list.append(row);
@@ -1527,7 +1611,11 @@ async function applyRename() {
   const result = await guarded(async () => unwrap(await window.musicApp.rename.apply(currentRenamePreview.previewId)), 'Creating renamed Output copies…');
   setDialogPending(form, false);
   resetRenamePreview();
-  if (result) { $('#renameDialog').close(); log(`Created ${result.renamed.length} renamed Output copy/copies.`); toast('Renamed copies created. Sources unchanged.', 'success'); }
+  if (result) {
+    $('#renameDialog').close();
+    log(`Created ${result.renamed.length} renamed Output copy/copies.`);
+    if (!reportPublicationWarnings(result)) toast('Renamed copies created. Sources unchanged.', 'success');
+  }
 }
 
 function setDialogPending(form, pending) {
@@ -1619,18 +1707,14 @@ function resetTransientControls() {
 }
 
 function clearSessionDisplay(forImport = false) {
-  if (forImport) {
-    state.hiddenRecordIds.clear();
-    state.currentJob = null;
-    jobStarts.clear();
-    activeJobs.clear();
-    cancellingJobs.clear();
-    autoMatchBatch = null;
-    state.isSaving = false;
-    table.resetSelectionAnchor();
-  } else {
-    for (const record of state.records) state.hiddenRecordIds.add(record.fileId);
-  }
+  state.hiddenRecordIds.clear();
+  state.currentJob = null;
+  jobStarts.clear();
+  activeJobs.clear();
+  cancellingJobs.clear();
+  autoMatchBatch = null;
+  state.isSaving = false;
+  table.resetSelectionAnchor();
   state.records = []; state.selectedIds.clear(); state.activeId = null; state.drafts.clear(); state.artworkOperations.clear(); state.lyricsById.clear();
   state.batchArtworkOperation = null; state.search = ''; state.listFilter = ''; state.statusFilter = 'all'; state.sort = { ...DEFAULT_SORT };
   state.currentPage = 1;
@@ -1649,11 +1733,12 @@ function clearSessionDisplay(forImport = false) {
   if (state.currentJob) renderJob(state.currentJob);
   else resetJobDisplay();
   clearLogDisplay(); renderIssues(); renderSortHeaders(); renderSummary();
-  if (!forImport) toast('Current session display cleared. Files and saved metadata were not changed.');
+  if (!forImport) toast('Current session cleared. Files and saved metadata were not changed.');
 }
 
 function hasUnsavedChanges() {
-  return state.drafts.size > 0 || state.artworkOperations.size > 0 || Boolean(state.batchArtworkOperation);
+  return state.drafts.size > 0 || [...state.artworkOperations.keys()].some((id) => hasArtworkChange(id))
+    || Boolean(state.batchArtworkOperation);
 }
 
 async function confirmAction(title, message, action, allowSave = false) {
@@ -1671,10 +1756,16 @@ async function confirmAction(title, message, action, allowSave = false) {
 }
 
 let exitAfterSave = false;
+let closePending = false;
 
 async function requestClose() {
+  if (closePending || exitAfterSave) {
+    await guarded(async () => unwrap(await window.musicApp.app.respondToClose(false)));
+    return;
+  }
+  closePending = true;
   let approved = false;
-  let preview = false;
+  let exitItems = null;
   try {
     const status = await guarded(async () => unwrap(await window.musicApp.app.canClose()));
     if (state.isSaving || previewPending || status?.writing || $('#applyRename').closest('form').getAttribute('aria-busy') === 'true') {
@@ -1688,34 +1779,41 @@ async function requestClose() {
       approved = true;
       return;
     }
-    const targets = saveSelection();
-    const canSave = dirty && !busy && !document.querySelector('dialog[open]') && targets.hasChanges
-      && !state.batchArtworkOperation && targets.fileIds.length <= MAX_BATCH_SAVE_TRACKS
-      && [...state.drafts.keys(), ...state.artworkOperations.keys()].every((id) => targets.fileIds.includes(id));
+    const ids = [...new Set([...state.drafts.keys(), ...state.artworkOperations.keys()])].filter((id) => isDirty(id));
+    const canSave = status && !busy && !document.querySelector('dialog[open]') && ids.length > 0
+      && !state.batchArtworkOperation && ids.length <= MAX_BATCH_SAVE_TRACKS && ids.every((id) => getRecord(id));
     const message = [
       dirty ? 'Unsaved metadata and artwork drafts will be discarded.' : '',
+      status?.credentialPending ? 'The pending credential check will be cancelled. Retry it on restart.' : '',
       busy ? 'Active tasks will be cancelled.' : '',
       !status ? 'The backend is unavailable. Check for unfinished work before quitting.' : ''
     ].filter(Boolean).join(' ');
     const choice = await confirmAction('Quit Tagify?', message, dirty ? 'Discard and quit' : 'Quit', canSave);
     approved = choice === 'confirm' && !state.isSaving;
-    preview = choice === 'save';
+    if (choice === 'save' && canSave) exitItems = batchSnapshot(ids);
   } finally {
     await guarded(async () => unwrap(await window.musicApp.app.respondToClose(approved)));
+    closePending = false;
   }
-  if (preview) {
-    await previewSave();
-    exitAfterSave = $('#previewDialog').open;
-  }
+  if (exitItems) await previewSave(false, exitItems);
 }
 
 async function finishExitSave(success) {
   if (!exitAfterSave) return;
   exitAfterSave = false;
   if (!success || hasUnsavedChanges()) return;
+  if (state.currentPreview?.entries.some((entry) => previewItemStatuses.get(entry.fileId) !== 'saved')) return;
   const status = await guarded(async () => unwrap(await window.musicApp.app.canClose()));
   if (status && !status.busy && !status.writing && !hasUnsavedChanges()) {
     await window.musicApp.app.quitAfterSave();
+  }
+}
+
+async function clearCurrentLibrary() {
+  const result = await guarded(async () => unwrap(await window.musicApp.library.clear()));
+  if (result?.cleared) {
+    scanId++;
+    clearSessionDisplay();
   }
 }
 
@@ -1725,7 +1823,7 @@ function requestSessionClear() {
     const dialog = $('#clearSessionDialog');
     dialog.returnValue = '';
     dialog.showModal();
-  } else clearSessionDisplay();
+  } else clearCurrentLibrary();
 }
 
 function setPressed(button, selected) {
@@ -1851,7 +1949,10 @@ function renderWorkerStatus(worker) {
   status.classList.toggle('worker-unavailable', unavailable);
   status.replaceChildren(indicator, label);
   if (worker.starting || !worker.message) return;
-  if (worker.ready) log(worker.message);
+  if (worker.ready) {
+    log(worker.message);
+    reportRecovery(worker.recovery, true);
+  }
   else issue(worker.message, worker.code || 'WORKER_UNAVAILABLE');
 }
 
@@ -1901,7 +2002,7 @@ function bindEvents() {
   $('#importFilesButton').addEventListener('click', () => importSelection('files')); $('#importFolderButton').addEventListener('click', () => importSelection('folder'));
   $('#clearButton').addEventListener('click', requestSessionClear);
   $('#clearSessionDialog').addEventListener('close', (event) => {
-    if (event.target.returnValue === 'clear') clearSessionDisplay();
+    if (event.target.returnValue === 'clear') clearCurrentLibrary();
   });
   $('#globalSearch').addEventListener('input', (event) => { state.search = event.target.value; goToPage(1); });
   $('#listFilter').addEventListener('input', (event) => { state.listFilter = event.target.value; goToPage(1); });
@@ -1949,6 +2050,7 @@ function bindEvents() {
     if (copied) toast('Diagnostics copied.', 'success');
   });
   $('#whatsNew').addEventListener('click', showChangelog);
+  $('#thirdPartyLicenses').addEventListener('click', showThirdPartyLicenses);
   $('#helpButton').addEventListener('click', () => showInfo('Help', window.musicApp.documentation.help));
   $('#aboutButton').addEventListener('click', () => $('#aboutDialog').showModal());
   $('#openRepository').addEventListener('click', () => guarded(async () => unwrap(await window.musicApp.app.openRepository())));
@@ -2051,8 +2153,14 @@ function bindEvents() {
   $('#revealButton').addEventListener('click', () => revealTrack(state.activeId));
   $('#copyTechnicalFromTab').addEventListener('click', () => $('#copyTechnical').click());
   $('#copyTechnical').addEventListener('click', async () => {
-    const details = [...$('#technicalList').children].map((field, index) => `${field.textContent}${index % 2 ? '\n' : ': '}`).join('');
-    try { await window.musicApp.system.copyText(details.trimEnd()); toast('Technical information copied.'); }
+    const fields = [...$('#technicalList').children];
+    const details = [];
+    for (let index = 0; index + 1 < fields.length; index += 2) {
+      const label = fields[index].textContent;
+      if (label === 'File path') continue;
+      details.push(`${label}: ${fields[index + 1].textContent}`);
+    }
+    try { await window.musicApp.system.copyText(details.join('\n')); toast('Technical information copied.'); }
     catch { toast('Clipboard access is unavailable.', 'error'); }
   });
   $('#clearLogs').addEventListener('click', async () => {
@@ -2166,11 +2274,42 @@ function showChangelog() {
   showInfo('What’s New', text);
 }
 
+async function showThirdPartyLicenses() {
+  showInfo('Third-party Licenses', '');
+  const notice = document.createElement('pre');
+  notice.className = 'license-notice';
+  notice.setAttribute('role', 'region');
+  notice.setAttribute('aria-label', 'License text');
+  notice.tabIndex = 0;
+  notice.textContent = 'Loading license notices…';
+  $('#infoContent').append(notice);
+  try {
+    const response = await fetch('./third-party-licenses.txt');
+    if (!response.ok) throw new Error('License resource unavailable');
+    notice.textContent = await response.text();
+  } catch {
+    notice.textContent = 'The bundled third-party license notices could not be opened.';
+  }
+}
+
 function populateSettings() {
   $('#themeSetting').value = state.settings.theme;
   $('#confirmImportSetting').checked = state.settings.confirmImport !== false;
-  $('#recursiveSetting').checked = state.settings.recursiveImport; $('#acoustIdKey').value = ''; $('#discogsToken').value = ''; $('#fpcalcPath').value = state.settings.fpcalcPath || '';
+  $('#recursiveSetting').checked = state.settings.recursiveImport;
+  $('#fpcalcPath').value = state.settings.fpcalcPath || '';
+  $('#acoustIdKey').value = '';
+  $('#discogsToken').value = '';
+  renderCredentialStatus();
   for (const name of ['enableLyricsLookup', 'preferSyncedLyrics', 'preserveExistingLyrics', 'exportLrcSidecar', 'requireLyricsReview']) $(`#${name}`).checked = state.settings[name] !== false;
+}
+
+function renderCredentialStatus() {
+  for (const [selector, key] of [['#acoustIdKey', 'acoustIdApiKey'], ['#discogsToken', 'discogsToken']]) {
+    $(selector).placeholder = state.settings[key] === null ? 'Status unverified'
+      : state.settings[key] ? 'Configured · unchanged when blank' : 'Unchanged when blank';
+  }
+  $('#providerCredentialsNote').textContent = state.settings.credentialError?.message
+    || 'Credentials are optional and saved in the system credential store.';
 }
 
 async function resetSettings() {
@@ -2214,10 +2353,24 @@ async function saveSettings() {
   if ($('#acoustIdKey').value) patch.acoustIdApiKey = $('#acoustIdKey').value;
   if ($('#discogsToken').value) patch.discogsToken = $('#discogsToken').value;
   setDialogPending(form, true);
-  const settings = await guarded(async () => unwrap(await window.musicApp.settings.set(patch)));
+  const settings = await guarded(async () => {
+    const response = await window.musicApp.settings.set(patch);
+    const outcomes = response?.error?.details?.credentialOutcomes;
+    if (outcomes) {
+      for (const [selector, key] of [['#acoustIdKey', 'acoustIdApiKey'], ['#discogsToken', 'discogsToken']]) {
+        if (outcomes[key] !== 'saved') continue;
+        state.settings[key] = '••••••••';
+        $(selector).value = '';
+        $(selector).placeholder = 'Configured · unchanged when blank';
+      }
+      $('#providerCredentialsNote').textContent = response.error.message;
+    }
+    return unwrap(response);
+  });
   setDialogPending(form, false);
   if (!settings) { $('#saveSettings').focus(); return; }
   updateSettings(settings);
+  populateSettings();
   $('#settingsDialog').close();
   toast('Settings saved.', 'success');
 }
@@ -2262,6 +2415,17 @@ async function initialize() {
   applyTheme(state.settings.theme);
   document.documentElement.classList.remove('initializing');
   bindEvents();
+  if (status?.settings) {
+    // An OS authorization prompt can outlive startup. Keep the editor usable
+    // and apply only credential status, preserving any newer preferences.
+    const initialSettings = state.settings;
+    guarded(async () => {
+      const result = unwrap(await window.musicApp.settings.get());
+      if (state.settings !== initialSettings) return;
+      for (const key of ['acoustIdApiKey', 'discogsToken', 'credentialError']) state.settings[key] = result[key];
+      renderCredentialStatus();
+    });
+  }
   await reloadLibrary();
   window.musicApp.jobs.onProgress(updateJob);
   window.musicApp.match.onDraftProposal(acceptMatchDraft);

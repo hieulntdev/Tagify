@@ -4,6 +4,7 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
+const vm = require('node:vm');
 
 const root = path.resolve(__dirname, '../..');
 
@@ -30,12 +31,13 @@ test('Lyrics is the fifth metadata tab and exposes in-panel Plain/Synced editing
 
 test('output folder is session state and is never restored from persistent settings', () => {
   const main = fs.readFileSync(path.join(root, 'src/main/index.js'), 'utf8');
+  const settings = fs.readFileSync(path.join(root, 'src/main/services/settings.js'), 'utf8');
   const state = fs.readFileSync(path.join(root, 'src/renderer/state/app-state.js'), 'utf8');
   const app = fs.readFileSync(path.join(root, 'src/renderer/components/app.js'), 'utf8');
   assert.match(main, /const outputFolderSession = new OutputFolderSession\(\)/);
   assert.match(main, /outputFolder:\s*outputFolderSession\.current/);
-  assert.match(main, /const \{ outputFolder: _legacyOutputFolder, \.\.\.persisted \}/);
-  assert.doesNotMatch(main, /writeSettings\(\{ outputFolder/);
+  assert.match(settings, /const \{ outputFolder,[^}]+\.\.\.ordinary \} = parsed/);
+  assert.doesNotMatch(main, /settingsStore\.update\(\{ outputFolder/);
   assert.match(state, /outputFolder:\s*''/);
   assert.match(app, /state\.outputFolder = status\.outputFolder \|\| ''/);
   assert.doesNotMatch(app, /state\.settings\.outputFolder/);
@@ -77,7 +79,9 @@ test('grid overflow, expanded activity, theme glyphs, and session clear have reg
   assert.match(html, /class="theme-icon sun-icon"/);
   assert.match(components, /data-theme="dark"[^}]*\.sun-icon/);
   assert.match(app, /function clearSessionDisplay\(forImport = false\)/);
-  assert.match(app, /state\.hiddenRecordIds\.add/);
+  assert.match(app, /async function clearCurrentLibrary[\s\S]*window\.musicApp\.library\.clear\(\)[\s\S]*if \(result\?\.cleared\)[\s\S]*clearSessionDisplay\(\)/);
+  const backend = fs.readFileSync(path.join(root, 'src/main/index.js'), 'utf8');
+  assert.match(backend, /handle\('library:clear', \(\) => resetLibrary\(false\)\)/);
 });
 
 test('removed controls and the spacer column are absent', () => {
@@ -221,4 +225,83 @@ test('Tauri close uses centralized graceful shutdown before quitting', () => {
   assert.doesNotMatch(main, /process\.exit\(/);
   assert.match(bridge, /signalProcessTree\(child, 'SIGTERM'\)/);
   assert.match(bridge, /signalProcessTree\(child, 'SIGKILL'\)/);
+});
+
+
+test('audio summary clipboard export excludes the private path displayed in the inspector', async () => {
+  const app = fs.readFileSync(path.join(root, 'src/renderer/components/app.js'), 'utf8');
+  assert.match(app, /\['File path', record\.absolutePath\]/);
+  const start = app.indexOf("$('#copyTechnical').addEventListener");
+  const end = app.indexOf("$('#clearLogs').addEventListener", start);
+  let listener;
+  let captured;
+  const nodes = {
+    '#copyTechnical': { addEventListener(_event, callback) { listener = callback; } },
+    '#technicalList': { children: ['Codec', 'FLAC', 'File path', '/private/PRIVATE_PATH_MARKER', 'Channels', '2']
+      .map((textContent) => ({ textContent })) }
+  };
+  vm.runInNewContext(app.slice(start, end), {
+    $: (key) => nodes[key], toast() {},
+    window: { musicApp: { system: { async copyText(text) { captured = text; } } } }
+  });
+  await listener();
+  assert.equal(captured, 'Codec: FLAC\nChannels: 2');
+});
+
+test('Diagnostics clipboard payload excludes the user profile path displayed in the dialog', async () => {
+  const app = fs.readFileSync(path.join(root, 'src/renderer/components/app.js'), 'utf8');
+  const summary = app.slice(app.indexOf("let diagnosticSummary ="), app.indexOf('function showInfo('));
+  const exportHandler = app.slice(app.indexOf("$('#copyDiagnostics').addEventListener"),
+    app.indexOf("$('#whatsNew').addEventListener"));
+  let listener;
+  let displayedPath;
+  let copied;
+  const profilePath = '/private/PROFILE_PATH_MARKER';
+  const nodes = {
+    '#copyDiagnostics': { addEventListener(_event, callback) { listener = callback; } },
+    '#infoContent': { append(element) { displayedPath = element.textContent; } }
+  };
+  await vm.runInNewContext(summary + exportHandler + 'showDiagnostics()', {
+    $: (key) => nodes[key], toast() {}, showInfo() {},
+    document: { createElement: () => ({}) },
+    guarded: (callback) => callback(), unwrap: (result) => result,
+    application: { name: 'Tagify', version: '1.4.0', identifier: 'com.tagify.tauri', runtime: 'fixture' },
+    state: { issues: [] },
+    window: { musicApp: {
+      app: { async diagnostics() { return { worker: { ready: true }, dataDir: profilePath, discogs: true }; } },
+      system: { async copyText(text) { copied = text; } }
+    } }
+  });
+  await listener();
+  assert.ok(displayedPath.includes(profilePath));
+  assert.match(copied, /Discogs · Configured/u);
+  assert.doesNotMatch(copied, /PROFILE_PATH_MARKER/u);
+});
+
+test('About loads bundled license notices as text with an offline failure state', async () => {
+  const html = fs.readFileSync(path.join(root, 'src/renderer/index.html'), 'utf8');
+  const app = fs.readFileSync(path.join(root, 'src/renderer/components/app.js'), 'utf8');
+  const start = app.indexOf('async function showThirdPartyLicenses(');
+  const end = app.indexOf('function populateSettings(', start);
+  const noticeText = 'Copyright © Example\n  Permission ** <license>\n';
+  assert.match(html, /id="aboutDialog"[\s\S]*?id="thirdPartyLicenses">Third-party Licenses<\/button>/u);
+  assert.match(app, /\$\('#thirdPartyLicenses'\)\.addEventListener\('click', showThirdPartyLicenses\)/u);
+  for (const available of [true, false]) {
+    let displayed;
+    await vm.runInNewContext(app.slice(start, end) + 'showThirdPartyLicenses()', {
+      showInfo(title, text) {
+        assert.equal(title, 'Third-party Licenses');
+        assert.equal(text, '');
+      },
+      document: { createElement: name => ({ name, setAttribute() {} }) },
+      $: () => ({ append(node) { displayed = node; } }),
+      async fetch(url) {
+        assert.equal(url, './third-party-licenses.txt');
+        return { ok: available, async text() { return noticeText; } };
+      }
+    });
+    assert.equal(displayed.name, 'pre');
+    assert.equal(displayed.tabIndex, 0);
+    assert.equal(displayed.textContent, available ? noticeText : 'The bundled third-party license notices could not be opened.');
+  }
 });

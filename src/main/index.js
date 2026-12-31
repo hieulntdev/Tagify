@@ -1,11 +1,13 @@
 'use strict';
 
 const readline = require('node:readline');
-const { tmpdir } = require('node:os');
 const path = require('node:path');
 const fs = require('node:fs');
 const crypto = require('node:crypto');
 const { application, userAgent } = require('./application');
+const { privateDirectory } = require('./services/profile');
+const { Settings, validateSettings } = require('./services/settings');
+const { providerRequest } = require('./services/provider-http');
 const { PythonBridge } = require('./workers/python-bridge');
 const { JobManager } = require('./jobs/job-manager');
 const { MusicBrainzService, candidatesFromAcoustId } = require('./services/musicbrainz.service');
@@ -29,6 +31,9 @@ let nativeRequestId = 0;
 const library = new Map();
 let libraryGeneration = 0;
 let resettingLibrary = false;
+let pickingImport = false;
+let scanningLibrary = false;
+let pendingImport = null;
 const importedRoots = new Set();
 const stagedArtwork = new Map();
 const pendingDrafts = new Map();
@@ -37,7 +42,12 @@ const activeOutputPaths = new Set();
 const outputFolderSession = new OutputFolderSession();
 const jobs = new JobManager();
 const musicBrainz = new MusicBrainzService();
-const metadataMatcher = new MetadataMatchService({ musicBrainz, getSettings: readSettings });
+const settingsStore = new Settings(dataDir, requestNative);
+const metadataMatcher = new MetadataMatchService({
+  musicBrainz,
+  checkCredentials: () => settingsStore.statuses(),
+  getCredential: (key) => settingsStore.get(key)
+});
 const lrclib = new LrclibService({ userAgent });
 const shutdownController = new AbortController();
 let worker;
@@ -47,106 +57,6 @@ const activeRequests = new Set();
 let clearingCache = false;
 let shutdownPromise = null;
 
-function settingsPath() { return path.join(dataDir, 'settings.json'); }
-function defaults() {
-  return {
-    theme: 'dark', recursiveImport: true, confirmImport: true, panelRatio: 0.65, acoustIdApiKey: '', discogsToken: '', fpcalcPath: '',
-    enableLyricsLookup: true, preferSyncedLyrics: true, preserveExistingLyrics: true,
-    exportLrcSidecar: false, requireLyricsReview: true
-  };
-}
-
-function validateSettings(patch, persisted = false) {
-  object(patch, 'settings');
-  const schema = defaults();
-  const limits = { acoustIdApiKey: 200, discogsToken: 500, fpcalcPath: 4096 };
-  for (const [key, value] of Object.entries(patch)) {
-    if (!Object.hasOwn(schema, key)) {
-      if (persisted) continue;
-      throw new AppError('INVALID_REQUEST', 'Unknown setting.');
-    }
-    let valid = typeof value === 'boolean';
-    if (key === 'theme') valid = ['light', 'dark', 'system'].includes(value);
-    else if (key === 'panelRatio') valid = Number.isFinite(value) && value >= 0.45 && value <= 0.75;
-    else if (Object.hasOwn(limits, key)) {
-      valid = typeof value === 'string' && value.length <= limits[key] && !/[\x00-\x1f\x7f]/u.test(value)
-        && (key === 'fpcalcPath' || !/\s/u.test(value.trim()));
-    }
-    if (!valid) throw new AppError('INVALID_REQUEST', `Invalid setting: ${key}.`);
-  }
-}
-
-function settingsError(error, operation) {
-  const denied = ['EPERM', 'EACCES', 'EROFS'].includes(error.code);
-  return new AppError(denied ? 'SETTINGS_PERMISSION' : `SETTINGS_${operation.toUpperCase()}`,
-    `Cannot ${operation} settings.json${denied ? ' (permission denied)' : ''}. Existing settings were preserved.`);
-}
-
-function readSettings() {
-  let bytes;
-  let found = false;
-  try {
-    const file = settingsPath();
-    if (!fs.lstatSync(file).isFile()) throw new Error('Invalid settings file');
-    found = true;
-    bytes = fs.readFileSync(file);
-  } catch (error) {
-    if (error.code === 'ENOENT' && !found) return defaults();
-    throw settingsError(error, 'read');
-  }
-  let parsed;
-  try {
-    parsed = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes));
-  } catch {
-    throw new AppError('SETTINGS_JSON', 'settings.json contains invalid JSON or encoding. Settings were preserved.');
-  }
-  try {
-    validateSettings(parsed, true);
-  } catch {
-    throw new AppError('SETTINGS_INVALID', 'settings.json contains invalid values. Settings were preserved.');
-  }
-  const { outputFolder: _legacyOutputFolder, ...persisted } = parsed;
-  return { ...defaults(), ...persisted };
-}
-
-function safeSettings(current = readSettings()) {
-  const visible = {};
-  for (const key of Object.keys(defaults())) visible[key] = current[key];
-  for (const key of ['acoustIdApiKey', 'discogsToken']) visible[key] = current[key] ? '••••••••' : '';
-  return visible;
-}
-
-function writeSettings(patch) {
-  validateSettings(patch);
-  const next = { ...readSettings(), ...patch };
-  for (const key of ['acoustIdApiKey', 'discogsToken', 'fpcalcPath']) {
-    if (Object.hasOwn(patch, key)) next[key] = patch[key].trim();
-  }
-  const file = settingsPath();
-  const temporary = `${file}.${crypto.randomUUID()}.tmp`;
-  let created = false;
-  try {
-    fs.mkdirSync(dataDir, { recursive: true });
-    const previous = fs.lstatSync(file, { throwIfNoEntry: false });
-    if (previous && !(previous.mode & 0o200)) throw Object.assign(new Error(), { code: 'EACCES' });
-    const fd = fs.openSync(temporary, 'wx', 0o600);
-    created = true;
-    try {
-      fs.writeFileSync(fd, JSON.stringify(next, null, 2));
-      fs.fsyncSync(fd);
-    } finally {
-      fs.closeSync(fd);
-    }
-    fs.renameSync(temporary, file);
-  } catch (error) {
-    if (created) {
-      try { fs.unlinkSync(temporary); } catch { /* Preserve the original write error. */ }
-    }
-    throw settingsError(error, 'write');
-  }
-  return safeSettings(next);
-}
-
 function writeMessage(message) {
   process.stdout.write(`${JSON.stringify(message)}\n`);
 }
@@ -155,10 +65,14 @@ function send(channel, payload) {
   writeMessage({ kind: 'event', channel, payload });
 }
 
+function credentialPending() {
+  return [...nativeRequests.values()].some(request => request.action === 'credential-store');
+}
+
 function requestNative(action, payload = null) {
   const id = ++nativeRequestId;
   return new Promise((resolve, reject) => {
-    nativeRequests.set(id, { resolve, reject });
+    nativeRequests.set(id, { action, resolve, reject });
     writeMessage({ kind: 'native', id, action, payload });
   });
 }
@@ -177,6 +91,9 @@ async function dispatch(channel, payload) {
   }
   const handler = handlers.get(channel);
   if (!handler) return { ok: false, error: { code: 'UNAUTHORIZED', message: 'Unknown application request.' } };
+  if (['settings:set', 'settings:reset'].includes(channel) && credentialPending()) {
+    return { ok: false, error: { code: 'SETTINGS_BUSY', message: 'Finish the credential request before changing Settings.' } };
+  }
   const request = { channel };
   activeRequests.add(request);
   try { return { ok: true, result: await handler(payload) }; }
@@ -187,7 +104,7 @@ async function dispatch(channel, payload) {
 function cleanupTemporaryArtwork() {
   for (const item of stagedArtwork.values()) {
     if (!item.temporary) continue;
-    try { fs.unlinkSync(item.path); } catch (error) { if (error.code !== 'ENOENT') console.error(`Could not remove temporary artwork: ${error.message}`); }
+    try { fs.unlinkSync(item.path); } catch (error) { if (error.code !== 'ENOENT') console.error('Could not remove temporary artwork.'); }
   }
   stagedArtwork.clear();
 }
@@ -209,7 +126,7 @@ function requestShutdown(exitCode = 0) {
   if (!shutdownPromise) {
     for (const pending of nativeRequests.values()) pending.reject(new Error('Application is shutting down.'));
     nativeRequests.clear();
-    shutdownPromise = performShutdown().catch((error) => console.error(`Shutdown cleanup failed: ${error.message}`));
+    shutdownPromise = performShutdown().catch(() => console.error('Shutdown cleanup failed.'));
   }
   return shutdownPromise;
 }
@@ -244,11 +161,7 @@ function updateRecordStatus(fileId, patch, { clearDraft = false } = {}) {
 }
 
 function statusError(error, fallbackCode = 'INTERNAL_ERROR') {
-  return {
-    code: error?.code || fallbackCode,
-    message: error?.message || 'An unexpected error occurred.',
-    details: error?.details
-  };
+  return publicError(error, fallbackCode);
 }
 
 function isConflictError(error) {
@@ -259,37 +172,50 @@ function resolveArtworkOperation(input) {
   if (input?.mode === 'replace') {
     const staged = stagedArtwork.get(input.token);
     if (!staged) throw new AppError('ARTWORK_EXPIRED', 'Choose the artwork file again.');
-    return { mode: 'replace', path: staged.path };
+    return { mode: 'replace', path: staged.path, imageHash: staged.imageHash };
   }
   return input?.mode === 'remove' ? { mode: 'remove' } : null;
 }
 
+function artworkChange(record, operation) {
+  const images = record.artwork || [];
+  const replace = operation.mode === 'replace';
+  if (replace && images.filter((image) => image.type === 3).length > 1) {
+    throw new AppError('AMBIGUOUS_ARTWORK', 'Multiple covers found. Tagify cannot safely identify which one to replace.');
+  }
+  return {
+    field: 'artwork',
+    before: `${images.length} embedded image(s)`,
+    after: replace ? `Replace front cover (${operation.imageHash.slice(0, 12)})` : 'Remove all embedded images'
+  };
+}
+
 async function stageRemoteArtwork(url, signal) {
-  const parsed = new URL(url);
-  if (parsed.protocol !== 'https:' || parsed.hostname !== 'coverartarchive.org') throw new AppError('INVALID_URL', 'Only Cover Art Archive suggestions can be staged.');
-  const response = await fetch(url, {
-    redirect: 'follow', signal: AbortSignal.any([signal, shutdownController.signal, AbortSignal.timeout(20000)]),
-    headers: { 'User-Agent': musicBrainz.userAgent }
+  const response = await providerRequest('artwork', url, {
+    signal: AbortSignal.any([signal, shutdownController.signal, AbortSignal.timeout(20000)]),
+    headers: { 'User-Agent': musicBrainz.userAgent }, maxBytes: MAX_ARTWORK_BYTES,
+    tooLarge: new AppError('ARTWORK_TOO_LARGE', 'Artwork must be 15 MB or smaller.')
   });
   if (!response.ok) throw new AppError('NETWORK_ERROR', `Artwork download failed (HTTP ${response.status}).`);
-  const chunks = [];
-  let size = 0;
-  for await (const chunk of response.body || []) {
-    size += chunk.length;
-    if (size > MAX_ARTWORK_BYTES) throw new AppError('ARTWORK_TOO_LARGE', 'Artwork must be 15 MB or smaller.');
-    chunks.push(chunk);
+  const mime = response.headers.get('content-type')?.split(';')[0].trim().toLowerCase();
+  if (!['image/png', 'image/jpeg'].includes(mime)) {
+    response.discard();
+    throw new AppError('INVALID_ARTWORK', 'Expected PNG or JPEG artwork.');
   }
-  const extension = response.headers.get('content-type')?.includes('png') ? '.png' : '.jpg';
-  const target = path.join(tmpdir(), `music-metadata-art-${crypto.randomUUID()}${extension}`);
-  fs.writeFileSync(target, Buffer.concat(chunks, size), { mode: 0o600 });
+  const bytes = await response.bytes();
+  const extension = mime === 'image/png' ? '.png' : '.jpg';
+  const staging = path.join(dataDir, 'artwork-staging');
+  privateDirectory(staging);
+  const target = path.join(staging, `artwork-${crypto.randomUUID()}${extension}`);
   try {
+    fs.writeFileSync(target, bytes, { mode: 0o600, flag: 'wx' });
     const details = await worker.request('stage_artwork', { path: target });
     signal.throwIfAborted();
     const token = crypto.randomUUID();
-    stagedArtwork.set(token, { path: target, createdAt: Date.now(), temporary: true });
+    stagedArtwork.set(token, { path: target, imageHash: details.imageHash, createdAt: Date.now(), temporary: true });
     return { token, ...details };
   } catch (error) {
-    fs.rmSync(target, { force: true });
+    if (error.code !== 'EEXIST') fs.rmSync(target, { force: true });
     throw error;
   }
 }
@@ -397,7 +323,7 @@ async function applyBestMatch(record, job, signal) {
       if (staged) {
         stagedArtwork.delete(token);
         try { fs.rmSync(staged.path, { force: true }); }
-        catch (error) { send('worker:diagnostic', { message: error.message }); }
+        catch (error) { send('worker:diagnostic', { message: publicError(error).message }); }
       }
     }
   }
@@ -429,7 +355,7 @@ function lookupMetadata(input, record) {
 
 function addLyricsOutputPlan(entry, record) {
   const synced = Object.hasOwn(entry.patch || {}, 'syncedLyrics') ? entry.patch.syncedLyrics : record.metadata?.syncedLyrics;
-  const exportSidecar = Boolean(synced) && readSettings().exportLrcSidecar;
+  const exportSidecar = Boolean(synced) && settingsStore.preferences().exportLrcSidecar;
   const sidecarPath = path.join(path.dirname(entry.outputPath), `${path.basename(entry.outputPath, path.extname(entry.outputPath))}.lrc`);
   const sidecarConflict = fs.existsSync(sidecarPath);
   if (!exportSidecar) return {
@@ -443,6 +369,28 @@ function addLyricsOutputPlan(entry, record) {
     outputConflict: entry.outputConflict || (sidecarConflict ? 'OUTPUT_EXISTS' : null),
     changes: [...entry.changes, { field: 'LRC sidecar', before: '(none)', after: sidecarPath }]
   };
+}
+
+async function checkOutputNames(entries, outputFolder, rename = false) {
+  const errors = await worker.request('check_output_names', {
+    outputFolder, rename,
+    entries: entries.map(({ outputPath, sidecarPath }) => sidecarPath ? [outputPath, sidecarPath] : [outputPath])
+  });
+  if (outputFolder !== outputFolderSession.current) {
+    throw new AppError('OUTPUT_FOLDER_CHANGED', 'The Output Folder changed. Generate a new preview.');
+  }
+  return entries.map((entry, index) => {
+    const outputError = errors[index];
+    if (!outputError || (outputError.code === 'OUTPUT_EXISTS' && entry.outputConflict)) return entry;
+    return { ...entry, outputConflict: outputError.code, outputError, conflict: true };
+  });
+}
+
+function requireValidOutput(entry) {
+  if (entry.outputConflict) {
+    throw new AppError(entry.outputConflict, entry.outputError?.message || (entry.outputConflict === 'OUTPUT_EXISTS'
+      ? 'The Output file already exists.' : 'Multiple source files map to the same Output name.'));
+  }
 }
 
 function emitLyricsLookupDiagnostic(result) {
@@ -466,6 +414,21 @@ function getPreview(previewId, type) {
   return preview;
 }
 
+async function saveEntry(entry, batchSave = false) {
+  try {
+    return await withOutputLock(entry, () => worker.request('save_metadata', { ...entry, batchSave }, 120000));
+  } catch (error) {
+    if (['WORKER_UNAVAILABLE', 'WORKER_TIMEOUT', 'WORKER_STOPPED'].includes(error.code)) {
+      const targets = [entry.outputPath, entry.sidecarPath].filter(Boolean).map((path) => ({
+        state: fs.existsSync(path) ? 'present' : 'not_observed'
+      }));
+      error.details = { state: 'unknown', targets };
+      error.message += ' Check Output before retrying.';
+    }
+    throw error;
+  }
+}
+
 async function markSourceSaved(fileId, outputPath) {
   const source = recordFor(fileId);
   const record = {
@@ -477,9 +440,11 @@ async function markSourceSaved(fileId, outputPath) {
 }
 
 function registerHandlers() {
-  handle('app:status', async () => {
+  handle('app:status', async (payload) => {
     let settings, settingsError;
-    try { settings = safeSettings(); } catch (error) { settingsError = publicError(error); }
+    try {
+      settings = payload?.deferCredentials === true ? settingsStore.snapshot() : await settingsStore.visible();
+    } catch (error) { settingsError = publicError(error); }
     return {
       application,
       worker: workerStatus,
@@ -489,11 +454,14 @@ function registerHandlers() {
     };
   });
   handle('app:can-close', async (payload) => {
-    const writing = clearingCache || worker.unfinishedWrites.size > 0 || jobs.hasActiveType('batch-save')
+    const writing = settingsStore.writingCredential || clearingCache || worker.unfinishedWrites.size > 0 || jobs.hasActiveType('batch-save')
       || [...activeRequests].some(({ channel }) =>
-        ['metadata:save', 'batch:save', 'rename:apply', 'settings:set', 'settings:reset'].includes(channel));
-    if (payload?.commit === true && !writing) shuttingDown = true;
-    return { writing, busy: jobs.activeRuns.size > 0 || activeRequests.size > 1 };
+        ['metadata:save', 'metadata:retry-audit', 'batch:save', 'rename:apply', 'output:pick-folder', 'settings:set', 'settings:reset'].includes(channel));
+    if (payload?.commit === true && !writing) {
+      settingsStore.closing = true;
+      shuttingDown = true;
+    }
+    return { writing, credentialPending: credentialPending(), busy: jobs.activeRuns.size > 0 || activeRequests.size > 1 };
   });
   handle('cache:clear', async () => {
     if (jobs.activeRuns.size || activeRequests.size > 1 || worker.pending.size || worker.unfinishedWrites.size) {
@@ -512,34 +480,31 @@ function registerHandlers() {
   });
   handle('app:diagnostics', async () => {
     let settings;
-    try { settings = safeSettings(); } catch (error) {
+    try { settings = await settingsStore.visible(); } catch (error) {
       if (!error.code?.startsWith('SETTINGS_')) throw error;
     }
     const fpcalc = worker.ready && settings ? await worker.request('fpcalc_status', { configuredPath: settings.fpcalcPath }) : null;
     return {
       worker: { ready: worker.ready && workerStatus.ready, version: workerStatus.version, mutagen: workerStatus.mutagen },
       platform: process.platform, architecture: process.arch,
-      discogs: settings && Boolean(settings.discogsToken), acoustId: settings && Boolean(settings.acoustIdApiKey),
+      discogs: settings?.discogsToken == null ? null : Boolean(settings.discogsToken),
+      acoustId: settings?.acoustIdApiKey == null ? null : Boolean(settings.acoustIdApiKey),
       fpcalc: fpcalc?.available
     };
   });
-  handle('settings:get', async () => safeSettings());
-  handle('settings:reset', async () => {
-    const preferences = defaults();
-    for (const key of ['acoustIdApiKey', 'discogsToken', 'fpcalcPath']) delete preferences[key];
-    return writeSettings(preferences);
-  });
+  handle('settings:get', () => settingsStore.visible());
+  handle('settings:reset', () => settingsStore.reset());
   handle('settings:set', async (payload) => {
     const patch = object(payload, 'settings');
     validateSettings(patch);
     if (Object.hasOwn(patch, 'fpcalcPath')) {
       const executable = string(patch.fpcalcPath, 'fpcalcPath', { max: 4096 }).trim();
-      if (executable && executable !== readSettings().fpcalcPath
+      if (executable && executable !== settingsStore.preferences().fpcalcPath
           && !await requestNative('confirm-fpcalc', executable)) {
         throw new AppError('FPCALC_NOT_CONFIRMED', 'The Chromaprint executable path was not changed.');
       }
     }
-    return writeSettings(patch);
+    return settingsStore.update(patch);
   });
 
   handle('output:pick-folder', async () => {
@@ -552,55 +517,96 @@ function registerHandlers() {
       [...importedRoots]
     );
     previews.clear();
-    return { canceled: false, path: outputFolder };
+    // Only the native picker and the current library's scope checks can authorize reconciliation.
+    let recovery;
+    try {
+      recovery = await worker.request('recover_output', { outputFolder }, 120000);
+    } catch {
+      recovery = { unavailable: true };
+    }
+    return { canceled: false, path: outputFolder, recovery };
   });
 
-  handle('library:pick-files', async () => {
-    const result = await requestNative('pick-files', AUDIO_EXTENSIONS.map((value) => value.slice(1)));
-    if (result.canceled) return { canceled: true, paths: [] };
-    result.filePaths.forEach((file) => importedRoots.add(path.dirname(path.resolve(file))));
-    return { canceled: false, paths: result.filePaths };
-  });
-  handle('library:pick-folder', async () => {
-    const result = await requestNative('pick-folder');
-    if (result.canceled) return { canceled: true, paths: [] };
-    result.filePaths.forEach((folder) => importedRoots.add(path.resolve(folder)));
-    return { canceled: false, paths: result.filePaths };
-  });
+  async function pickImport(directory) {
+    if (pickingImport || scanningLibrary) throw new AppError('IMPORT_BUSY', 'Wait for the current import to finish.');
+    pickingImport = true;
+    pendingImport = null;
+    try {
+      const result = await requestNative(directory ? 'pick-folder' : 'pick-files',
+        directory ? null : AUDIO_EXTENSIONS.map((value) => value.slice(1)));
+      if (result.canceled || !result.filePaths.length) {
+      await worker.request('cancel_import');
+      return { canceled: true, paths: [] };
+    }
+      const paths = result.filePaths.map((entry) => path.resolve(entry));
+      const recursive = directory && settingsStore.preferences().recursiveImport;
+      const canonical = await worker.request('authorize_import', { paths, directory, recursive });
+      pendingImport = { locations: new Map(paths.map((selected, index) => [selected, canonical[index]])), directory, recursive };
+      return { canceled: false, paths };
+    } finally {
+      pickingImport = false;
+    }
+  }
+  handle('library:pick-files', () => pickImport(false));
+  handle('library:pick-folder', () => pickImport(true));
+
   function selectedPaths(payload) {
     object(payload, 'scan request');
-    const paths = stringArray(payload.paths, 'paths', 2000).map((entry) => path.resolve(entry));
-    for (const selected of paths) {
-      const allowed = [...importedRoots].some((root) => selected === root || path.dirname(selected) === root || selected.startsWith(`${root}${path.sep}`));
-      if (!allowed) throw new AppError('INVALID_PATH', 'Scan paths must come from the native import dialog.');
+    const paths = [...new Set(stringArray(payload.paths, 'paths', 2000).map((entry) => {
+      if (!path.isAbsolute(entry) || entry.includes('\0')) throw new AppError('INVALID_PATH', 'Select a location using the import dialog.');
+      return path.resolve(entry);
+    }))];
+    if (!paths.length || !pendingImport || paths.some((selected) => !pendingImport.locations.has(selected))) {
+      throw new AppError('INVALID_PATH', 'Scan paths must come from the current native import dialog.');
     }
     return paths;
   }
-  handle('library:reset-for-import', async (payload) => {
-    if (!selectedPaths(payload).length) throw new AppError('INVALID_PATH', 'Select files or a folder to import.');
+
+  async function resetLibrary(keepPending) {
+    if (pickingImport || scanningLibrary) throw new AppError('IMPORT_BUSY', 'Wait for the current import to finish.');
     resettingLibrary = true;
     try {
       if (!await jobs.resetForImport()) {
         throw new AppError('IMPORT_BUSY', 'Current tasks are still stopping. Try importing again when they finish.');
       }
+      await worker.request('reset_import', { keepPending });
+      if (!keepPending) pendingImport = null;
       libraryGeneration++;
       library.clear();
+      importedRoots.clear();
       previews.clear();
       cleanupTemporaryArtwork();
       return { cleared: true };
     } finally {
       resettingLibrary = false;
     }
+  }
+  handle('library:reset-for-import', async (payload) => {
+    selectedPaths(payload);
+    return resetLibrary(true);
   });
+  handle('library:clear', () => resetLibrary(false));
+
   handle('library:scan', async (payload) => {
+    if (pickingImport || scanningLibrary) throw new AppError('IMPORT_BUSY', 'Wait for the current import to finish.');
     const paths = selectedPaths(payload);
-    const generation = libraryGeneration;
-    const result = await worker.request('scan', {
-      paths, recursive: payload.recursive !== false, scanId: payload.scanId
-    }, 10 * 60 * 1000);
-    if (generation !== libraryGeneration) return { records: [], errors: [], discovered: 0 };
-    for (const record of result.records) library.set(record.fileId, record);
-    return { ...result, records: result.records.map((record) => publicRecord(record, false)) };
+    const { directory, recursive, locations } = pendingImport;
+    pendingImport = null;
+    scanningLibrary = true;
+    try {
+      const result = await worker.request('scan', {
+        paths, recursive: recursive && payload.recursive !== false,
+        scanId: Number.isSafeInteger(payload.scanId) ? payload.scanId : undefined
+      }, 10 * 60 * 1000);
+      for (const selected of paths) {
+        const canonical = locations.get(selected);
+        importedRoots.add(directory ? canonical : path.dirname(canonical));
+      }
+      for (const record of result.records) library.set(record.fileId, record);
+      return { ...result, records: result.records.map((record) => publicRecord(record, false)) };
+    } finally {
+      scanningLibrary = false;
+    }
   });
   handle('library:list', async () => [...library.values()].map((record) => publicRecord(record, false)));
   handle('artwork:thumbnail', async (payload) => {
@@ -631,7 +637,8 @@ function registerHandlers() {
           readError: null
         }
       };
-      library.set(id, merged);
+      // The full preview belongs to this inspection, not the library.
+      library.set(id, publicRecord(merged, false));
       return merged;
     } catch (error) {
       if (generation === libraryGeneration) updateRecordStatus(id, { processingStatus: 'error', readError: statusError(error, 'READ_FAILED') });
@@ -644,15 +651,18 @@ function registerHandlers() {
     const patch = metadataPatch(request.patch || {});
     const artworkOperation = resolveArtworkOperation(request.artworkOperation);
     const result = await worker.request('preview_changes', { path: record.absolutePath, signature: signature(record), patch, artworkOperation });
+    if (artworkOperation) result.changes = result.changes.map((change) =>
+      change.field === 'artwork' ? artworkChange(record, artworkOperation) : change);
     let entries = [{ fileId: record.fileId, path: record.absolutePath, signature: signature(record), patch, artworkOperation, changes: result.changes, conflict: result.conflict }];
     entries = planOutputEntries(entries, outputFolderSession.current, [...importedRoots]).map((entry) => addLyricsOutputPlan(entry, record));
+    entries = await checkOutputNames(entries, entries[0].outputFolder);
     updateRecordStatus(record.fileId, {
       conflict: Boolean(entries[0].conflict || entries[0].outputConflict),
       conflictError: entries[0].outputConflict || (entries[0].conflict ? 'FILE_CHANGED' : null)
     });
     return savePreview('metadata', entries, {
       conflicts: entries[0].conflict || entries[0].outputConflict ? 1 : 0,
-      warnings: [...(result.writable ? [] : [result.readOnlyReason]), ...(entries[0].lyricsWarning ? [entries[0].lyricsWarning] : [])],
+      warnings: [result.writable ? null : result.readOnlyReason, entries[0].lyricsWarning, entries[0].outputError?.message].filter(Boolean),
       outputFolder: entries[0].outputFolder
     });
   });
@@ -663,6 +673,10 @@ function registerHandlers() {
     const status = reviewedStatus(source);
     return publishRecord({ ...source, status: { ...status, matchError: null } }, false);
   });
+  handle('metadata:retry-audit', async (payload) => {
+    const auditId = string(object(payload).auditId, 'auditId', { max: 64, allowEmpty: false });
+    return worker.request('retry_audit', { auditId });
+  });
   handle('metadata:save', async (payload) => {
     const preview = getPreview(object(payload).previewId, 'metadata');
     const entry = preview.entries[0];
@@ -670,14 +684,16 @@ function registerHandlers() {
     previews.delete(preview.previewId);
     try {
       updateRecordStatus(entry.fileId, { processingStatus: 'saving', saved: false, done: false, outputVerified: false, saveError: null });
-      if (entry.outputConflict) throw new AppError(entry.outputConflict, entry.outputConflict === 'OUTPUT_EXISTS' ? 'The Output file already exists.' : 'Multiple source files map to the same Output name.');
+      requireValidOutput(entry);
       validateOutputFolder(entry.outputFolder, [entry.path], [...importedRoots]);
-      const result = await withOutputLock(entry, () => worker.request('save_metadata', entry, 120000));
+      const result = await saveEntry(entry);
       return {
         sourceRecord: await markSourceSaved(entry.fileId, result.outputPath),
         outputRecord: result.record,
         outputPath: result.outputPath,
-        sidecarPath: result.sidecarPath || null
+        sidecarPath: result.sidecarPath || null,
+        publication: result.publication,
+        audit: result.audit
       };
     } catch (error) {
       updateRecordStatus(entry.fileId, {
@@ -713,7 +729,7 @@ function registerHandlers() {
       if (sequential) index += 1;
       const changes = changesForPatch(record, patch);
       const artworkOperation = batchArtworkOperation || resolveArtworkOperation(snapshot.artworkOperation);
-      if (artworkOperation) changes.push({ field: 'artwork', before: `${record.artwork?.length || 0} embedded image(s)`, after: artworkOperation.mode });
+      if (artworkOperation) changes.push(artworkChange(record, artworkOperation));
       let conflict = false;
       try {
         const current = fs.statSync(record.absolutePath, { bigint: true });
@@ -723,6 +739,7 @@ function registerHandlers() {
     }
     let planned = planOutputEntries(entries, outputFolderSession.current, [...importedRoots])
       .map((entry) => addLyricsOutputPlan(entry, recordFor(entry.fileId)));
+    const outputFolder = planned[0]?.outputFolder || validateOutputFolder(outputFolderSession.current, [], [...importedRoots]);
     const sidecarCounts = new Map();
     for (const entry of planned) if (entry.sidecarPath) {
       const key = pathKey(entry.sidecarPath); sidecarCounts.set(key, (sidecarCounts.get(key) || 0) + 1);
@@ -730,6 +747,7 @@ function registerHandlers() {
     planned = planned.map((entry) => entry.sidecarPath && sidecarCounts.get(pathKey(entry.sidecarPath)) > 1
       ? { ...entry, outputConflict: entry.outputConflict || 'DUPLICATE_OUTPUT', conflict: true }
       : entry);
+    planned = await checkOutputNames(planned, outputFolder);
     for (const entry of planned) {
       updateRecordStatus(entry.fileId, {
         conflict: Boolean(entry.conflict || entry.outputConflict),
@@ -745,21 +763,34 @@ function registerHandlers() {
     if (lyricsPriorityWarnings) warnings.push(`${lyricsPriorityWarnings} file(s) have an existing LRC sidecar that may take priority over embedded lyrics in Navidrome.`);
     return savePreview('batch', planned, {
       affected: planned.filter((entry) => entry.changes.length).length,
-      operations, conflicts, warnings, outputFolder: planned[0]?.outputFolder || validateOutputFolder(outputFolderSession.current, [], [...importedRoots])
+      operations, conflicts, warnings, outputFolder
     });
   });
   handle('batch:save', async (payload) => {
     if (jobs.hasActiveType('batch-save')) throw new AppError('BATCH_SAVE_IN_PROGRESS', 'A batch save is already running.');
     const preview = getPreview(object(payload).previewId, 'batch');
+    const writable = preview.entries.filter((entry) => entry.changes.length && entry.writable && !entry.outputConflict);
+    if (writable.length) {
+      const outputFolder = validateOutputFolder(preview.outputFolder, writable.map((entry) => entry.path), [...importedRoots]);
+      if (outputFolder !== preview.outputFolder) {
+        throw new AppError('OUTPUT_FOLDER_CHANGED', 'The Output Folder changed. Choose it again.');
+      }
+      await worker.request('preflight_output', { outputFolder });
+      if (jobs.hasActiveType('batch-save')) throw new AppError('BATCH_SAVE_IN_PROGRESS', 'A batch save is already running.');
+      getPreview(preview.previewId, 'batch');
+    }
     const job = jobs.create('batch-save', preview.entries, async (entry) => {
       if (!entry.changes.length) return { status: 'skipped', result: { fileId: entry.fileId, reason: 'NO_CHANGES' } };
       try {
         updateRecordStatus(entry.fileId, { processingStatus: 'saving', saved: false, done: false, outputVerified: false, saveError: null });
-        if (entry.outputConflict) throw new AppError(entry.outputConflict, entry.outputConflict === 'OUTPUT_EXISTS' ? 'The Output file already exists.' : 'Multiple source files map to the same Output name.');
+        requireValidOutput(entry);
         validateOutputFolder(entry.outputFolder, [entry.path], [...importedRoots]);
-        const result = await withOutputLock(entry, () => worker.request('save_metadata', entry, 120000));
+        const result = await saveEntry(entry, true);
         await markSourceSaved(entry.fileId, result.outputPath);
-        return { status: 'saved', result: { fileId: entry.fileId, outputPath: result.outputPath, sidecarPath: result.sidecarPath || null } };
+        return { status: 'saved', result: {
+          fileId: entry.fileId, outputPath: result.outputPath, sidecarPath: result.sidecarPath || null,
+          publication: result.publication, audit: result.audit
+        } };
       } catch (error) {
         updateRecordStatus(entry.fileId, {
           processingStatus: 'error',
@@ -782,7 +813,7 @@ function registerHandlers() {
     const selected = result.filePaths[0];
     const details = await worker.request('stage_artwork', { path: selected });
     const token = crypto.randomUUID();
-    stagedArtwork.set(token, { path: selected, createdAt: Date.now() });
+    stagedArtwork.set(token, { path: selected, imageHash: details.imageHash, createdAt: Date.now() });
     return { canceled: false, token, ...details };
   });
   handle('artwork:stage-remote', async (payload) => {
@@ -795,20 +826,36 @@ function registerHandlers() {
     const files = ids.map((id) => { const record = recordFor(id); return { fileId: id, path: record.absolutePath, signature: signature(record), metadata: record.metadata }; });
     const outputFolder = validateOutputFolder(outputFolderSession.current, files.map((item) => item.path), [...importedRoots]);
     const result = await worker.request('rename_preview', { template, files });
-    const planned = planOutputEntries(
+    const entries = planOutputEntries(
       result.items.map((item) => ({ ...item, path: item.from })),
       outputFolder,
       [...importedRoots],
       (item) => path.basename(item.to)
-    ).map((item) => ({ ...item, to: item.outputPath, changed: true, collision: Boolean(item.collision || item.outputConflict) }));
+    );
+    const planned = (await checkOutputNames(entries, outputFolder, true))
+      .map((item) => ({ ...item, to: item.outputPath, changed: true, collision: Boolean(item.collision || item.outputConflict) }));
     return savePreview('rename', planned, { blocked: planned.some((item) => item.collision), template, outputFolder });
   });
   handle('rename:apply', async (payload) => {
     const preview = getPreview(object(payload).previewId, 'rename');
-    if (preview.blocked) throw new AppError('RENAME_COLLISION', 'Resolve rename collisions before applying.');
+    if (preview.blocked) {
+      const invalid = preview.entries.find((entry) => entry.outputError && entry.outputConflict !== 'OUTPUT_EXISTS');
+      if (invalid) requireValidOutput(invalid);
+      throw new AppError('RENAME_COLLISION', 'Resolve rename collisions before applying.');
+    }
     for (const entry of preview.entries) validateOutputFolder(entry.outputFolder, [entry.from], [...importedRoots]);
-    const result = await worker.request('rename_apply', { items: preview.entries });
-    previews.delete(preview.previewId); return result;
+    previews.delete(preview.previewId);
+    try {
+      return await worker.request('rename_apply', { items: preview.entries });
+    } catch (error) {
+      if (['WORKER_UNAVAILABLE', 'WORKER_TIMEOUT', 'WORKER_STOPPED'].includes(error.code)) {
+        error.details = { state: 'unknown', targets: preview.entries.map(({ to }) => ({
+          path: to, state: fs.existsSync(to) ? 'present' : 'not_observed'
+        })) };
+        error.message += ' Check Output before retrying. Select the folder again after restarting Tagify.';
+      }
+      throw error;
+    }
   });
 
   handle('match:search', async (payload) => {
@@ -827,7 +874,10 @@ function registerHandlers() {
     }
     const ids = autoMatchFileIds(request.fileIds, autoApply ? MAX_AUTO_APPLY_TRACKS : undefined);
     const records = ids.map(recordFor);
-    const providers = metadataMatcher.providerStatuses();
+    const providers = await metadataMatcher.providerStatuses();
+    if (jobs.hasActiveType('metadata-match') || jobs.hasActiveType('metadata-auto-apply')) {
+      throw new AppError('AUTO_MATCH_IN_PROGRESS', 'An Auto Match batch is already running. Cancel it in Jobs before starting another.');
+    }
     if (autoApply) return jobs.create('metadata-auto-apply', records, autoApplyMatch, {
       concurrency: AUTO_MATCH_CONCURRENCY,
       inProgressStatus: 'searching',
@@ -874,10 +924,15 @@ function registerHandlers() {
     const request = object(payload); const record = recordFor(string(request.fileId, 'fileId', { max: 128, allowEmpty: false }));
     const skipped = skipCompleteTrack(record);
     if (skipped) return { ...skipped, fingerprintGenerated: false, noMatch: false };
-    const settings = readSettings();
-    const key = settings.acoustIdApiKey;
-    if (!key) throw new AppError('API_KEY_MISSING', 'Add an AcoustID API key in Settings before using fingerprint matching.');
+    const settings = settingsStore.preferences();
+    const available = (await settingsStore.statuses());
+    if (available.acoustIdApiKey === null && available.credentialError) {
+      throw new AppError(available.credentialError.code, available.credentialError.message);
+    }
+    if (!available.acoustIdApiKey) throw new AppError('API_KEY_MISSING', 'Add an AcoustID API key in Settings before using fingerprint matching.');
     const fp = await worker.request('fingerprint', { path: record.absolutePath, configuredPath: settings.fpcalcPath }, 130000);
+    const key = await settingsStore.get('acoustIdApiKey');
+    if (!key) throw new AppError('API_KEY_MISSING', 'Add an AcoustID API key in Settings before using fingerprint matching.');
     const matches = await worker.request('acoustid', { ...fp, apiKey: key }, 30000);
     const fingerprintProvider = { displayName: 'AcoustID / MusicBrainz' };
     const candidates = candidatesFromAcoustId(matches).map((candidate) => {
@@ -933,15 +988,22 @@ async function startWorker() {
   worker = new PythonBridge({ workerExecutable, databasePath: path.join(dataDir, 'library.sqlite3') });
   worker.on('event', (event) => send('worker:event', event));
   worker.on('diagnostic', (message) => send('worker:diagnostic', { message }));
+  worker.on('unavailable', () => {
+    workerStatus = { ready: false, code: 'WORKER_UNAVAILABLE',
+      message: 'Metadata worker stopped. Restart Tagify to check interrupted Output operations.' };
+    send('worker:status', workerStatus);
+  });
   try {
+    privateDirectory(dataDir);
     const handshake = await worker.start();
     workerStatus = handshake.mutagenAvailable
       ? { ready: true, message: 'Metadata worker ready.' }
       : { ready: false, message: 'Mutagen is missing from the metadata worker.' };
     workerStatus.version = handshake.workerVersion;
     workerStatus.mutagen = handshake.mutagenVersion;
+    workerStatus.recovery = handshake.recovery;
   } catch (error) {
-    workerStatus = { ready: false, message: error.message, code: error.code };
+    workerStatus = { ready: false, ...publicError(error, 'WORKER_UNAVAILABLE') };
   }
   send('worker:status', workerStatus);
 }
@@ -950,6 +1012,12 @@ registerHandlers();
 jobs.on('progress', (progress, item) => send('jobs:progress',
   progress.type === 'metadata-auto-apply' && item ? { ...progress, item } : progress));
 const lines = readline.createInterface({ input: process.stdin, crlfDelay: Infinity });
+process.on('uncaughtException', () => {
+  console.error('The metadata backend stopped unexpectedly.');
+  requestShutdown(1);
+  lines.close();
+  process.stdin.pause();
+});
 const started = startWorker();
 lines.on('line', async (line) => {
   let message;
@@ -958,7 +1026,7 @@ lines.on('line', async (line) => {
   if (kind === 'native-result') {
     const pending = nativeRequests.get(id);
     nativeRequests.delete(id);
-    if (message.error) pending?.reject(new AppError('NATIVE_ERROR', message.error));
+    if (message.error) pending?.reject(new AppError('NATIVE_ERROR', 'The native operation could not be completed.'));
     else pending?.resolve(payload);
   } else if (kind === 'invoke') {
     // Settings and the in-memory library are available before the worker handshake.
@@ -972,7 +1040,7 @@ for (const [signal, exitCode] of [['SIGINT', 130], ['SIGTERM', 143]]) {
 }
 // A stopped host can close the pipe while a queued event is being written.
 process.stdout.on('error', (error) => {
-  if (error.code !== 'EPIPE') console.error(error.message);
+  if (error.code !== 'EPIPE') console.error('Could not write to the application host.');
   lines.close();
   process.stdin.pause();
 });

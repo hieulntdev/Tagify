@@ -5,6 +5,7 @@ const { spawn, spawnSync } = require('node:child_process');
 const path = require('node:path');
 const fs = require('node:fs');
 const readline = require('node:readline');
+const { AppError, publicError } = require('../../shared/schemas');
 
 class PythonBridge extends EventEmitter {
   constructor({ appRoot, workerExecutable, databasePath, timeout = 30000 }) {
@@ -61,14 +62,27 @@ class PythonBridge extends EventEmitter {
       env: { ...process.env, MUSIC_METADATA_DB: this.databasePath },
       detached: process.platform !== 'win32'
     });
-    this.process.stderr.setEncoding('utf8');
-    this.process.stderr.on('data', (chunk) => this.emit('diagnostic', chunk.trim()));
-    this.process.once('error', (error) => this.failAll('WORKER_UNAVAILABLE', error.message));
+    // Worker libraries and the native bootloader can write arbitrary text to stderr.
+    // Only documented status lines cross into the renderer.
+    const diagnostics = readline.createInterface({ input: this.process.stderr, crlfDelay: Infinity });
+    let reported = false;
+    diagnostics.on('line', (line) => {
+      if (/^(?:\[Lyrics\] (?:Source: editor\/LRCLIB draft|(?:Plain|Synced): (?:Available|Empty|Unchanged)|Synced lines: \d+|Output format: (?:FLAC|OGG|OPUS|MP3|M4A|AIFF|WAV|UNKNOWN)|Embedded field\/frame: (?:LYRICS\/UNSYNCEDLYRICS \(\+SYNCEDLYRICS compatibility\)|USLT|©lyr|Unsupported)|Embedded write: Success|Read-back verification: Passed|External LRC: (?:Written and verified|Not requested)|Save\/read-back verification: Failed \([A-Z_]+\))|Worker error \[[A-Z_]+\]\.|Ignored malformed JSON request\.|Unexpected worker error\.|Could not record failed save\.|The metadata worker could not open the application profile\.)$/u.test(line)) {
+        this.emit('diagnostic', line);
+      } else if (!reported) {
+        reported = true;
+        this.emit('diagnostic', 'The worker reported an additional diagnostic.');
+      }
+    });
+    this.process.once('error', () => this.failAll('WORKER_UNAVAILABLE', 'The metadata worker could not be started.'));
     this.process.once('exit', (code, signal) => {
       this.ready = false;
       this.process = null;
       this.unfinishedWrites.clear();
-      if (!this.stopping) this.failAll('WORKER_UNAVAILABLE', `Metadata worker stopped (${signal || code}).`);
+      if (!this.stopping) {
+        this.failAll('WORKER_UNAVAILABLE', `Metadata worker stopped (${signal || code}).`);
+        this.emit('unavailable');
+      }
     });
 
     this.lines = readline.createInterface({ input: this.process.stdout, crlfDelay: Infinity });
@@ -97,27 +111,30 @@ class PythonBridge extends EventEmitter {
     clearTimeout(pending.timer);
     this.pending.delete(message.requestId);
     if (message.ok) pending.resolve(message.result);
-    else pending.reject(Object.assign(new Error(message.error?.message || 'Worker request failed.'), message.error || {}));
+    else {
+      const error = publicError(new AppError(message.error?.code, message.error?.message, message.error?.details));
+      pending.reject(new AppError(error.code, error.message, error.details));
+    }
   }
 
   request(action, payload = {}, timeout = this.timeout, allowStarting = false, allowStopping = false) {
     if (!this.process || (!this.ready && !allowStarting) || (this.stopping && !allowStopping)) {
-      return Promise.reject(Object.assign(new Error('Metadata worker is unavailable.'), { code: 'WORKER_UNAVAILABLE' }));
+      return Promise.reject(new AppError('WORKER_UNAVAILABLE', 'The metadata worker is unavailable.'));
     }
     const requestId = `req-${Date.now()}-${++this.sequence}`;
     return new Promise((resolve, reject) => {
       const timer = setTimeout(() => {
         this.pending.delete(requestId);
         // A timed-out request can still be writing on the serial worker.
-        if (['save_metadata', 'rename_apply', 'clear_cache'].includes(action)) this.unfinishedWrites.add(requestId);
-        reject(Object.assign(new Error(`Worker request timed out: ${action}`), { code: 'WORKER_TIMEOUT' }));
+        if (['save_metadata', 'rename_apply', 'preflight_output', 'recover_output', 'clear_cache'].includes(action)) this.unfinishedWrites.add(requestId);
+        reject(new AppError('WORKER_TIMEOUT', `Worker request timed out: ${action}`));
       }, timeout);
       this.pending.set(requestId, { resolve, reject, timer });
       this.process.stdin.write(`${JSON.stringify({ requestId, action, payload })}\n`, (error) => {
         if (!error) return;
         clearTimeout(timer);
         this.pending.delete(requestId);
-        reject(Object.assign(error, { code: 'WORKER_UNAVAILABLE' }));
+        reject(new AppError('WORKER_UNAVAILABLE', 'The metadata worker stopped responding.'));
       });
     });
   }
@@ -125,7 +142,7 @@ class PythonBridge extends EventEmitter {
   failAll(code, message) {
     for (const pending of this.pending.values()) {
       clearTimeout(pending.timer);
-      pending.reject(Object.assign(new Error(message), { code }));
+      pending.reject(new AppError(code, message));
     }
     this.pending.clear();
   }

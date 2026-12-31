@@ -32,6 +32,11 @@ test('a failed batch item is isolated and later files continue', async () => {
   assert.equal(result.failed, 1);
   assert.equal(result.processed, 3);
   assert.equal(manager.hasActiveType('batch-save'), false);
+  assert.deepEqual(Object.keys(result.results), ['one', 'three']);
+  const history = manager.jobs.get(result.id);
+  assert.deepEqual(history.results, {});
+  assert.equal(history.itemStatuses.bad, 'failed');
+  assert.equal(history.errors.length, 1);
 });
 
 test('cancel pending stops before starting another item', async () => {

@@ -1,3 +1,4 @@
+use crate::credentials::Credentials;
 use serde::Deserialize;
 use serde_json::{json, Value};
 use std::{
@@ -7,7 +8,7 @@ use std::{
     process::{Child, ChildStdin, Command, Stdio},
     sync::{
         atomic::{AtomicU64, Ordering},
-        Arc, Mutex,
+        mpsc, Arc, Mutex,
     },
     thread,
     time::{Duration, Instant},
@@ -80,7 +81,7 @@ impl Transport {
 }
 
 impl Backend {
-    pub fn launch(app: &AppHandle, data_dir: &Path) -> Result<Self, Box<dyn std::error::Error>> {
+    pub fn launch(app: &AppHandle, data_dir: &Path, ephemeral: bool) -> Result<Self, Box<dyn std::error::Error>> {
         let executable = app.path().resolve_external_bin("music-backend")?;
         let worker = app.path().resolve_external_bin("metadata-worker")?;
         let mut command = Command::new(executable);
@@ -108,6 +109,19 @@ impl Backend {
             events: Arc::default(),
         };
         let reader = transport.clone();
+        let (credential_requests, requests) = mpsc::channel::<(u64, Value)>();
+        let credential_transport = transport.clone();
+        let test_namespace = std::env::var("MUSIC_METADATA_CREDENTIAL_TEST_NAMESPACE").ok();
+        let mut credentials = Credentials::new(
+            &app.config().identifier, data_dir.to_owned(), ephemeral, test_namespace.as_deref(),
+        );
+        // Keychain may display an authorization prompt. Keep the window and
+        // the sidecar reader responsive while the OS resolves that request.
+        thread::spawn(move || {
+            for (id, payload) in requests {
+                credential_transport.reply_native(id, Ok(credentials.request(payload)));
+            }
+        });
         let app = app.clone();
         thread::spawn(move || {
             for line in BufReader::new(output).lines().map_while(Result::ok) {
@@ -130,12 +144,18 @@ impl Backend {
                         action,
                         payload,
                     } => {
+                        if action == "credential-store" {
+                            if credential_requests.send((id, payload)).is_err() {
+                                reader.reply_native(id, Err("Credential storage unavailable.".into()));
+                            }
+                            continue;
+                        }
                         let transport = reader.clone();
                         let host = app.clone();
-                        if let Err(error) = app.run_on_main_thread(move || {
+                        if app.run_on_main_thread(move || {
                             handle_native(&host, transport, id, &action, payload);
-                        }) {
-                            reader.reply_native(id, Err(error.to_string()));
+                        }).is_err() {
+                            reader.reply_native(id, Err("Native operation unavailable.".to_string()));
                         }
                     }
                 }
@@ -203,7 +223,7 @@ fn handle_native(app: &AppHandle, transport: Transport, id: u64, action: &str, p
             .and_then(|path| {
                 app.opener()
                     .reveal_item_in_dir(path)
-                    .map_err(|err| err.to_string())
+                    .map_err(|_| "The selected file could not be revealed.".to_string())
             });
         transport.reply_native(id, result.map(|()| Value::Null));
         return;

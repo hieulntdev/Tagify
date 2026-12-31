@@ -2,10 +2,14 @@
 
 const fs = require('node:fs');
 const path = require('node:path');
+const { devNull } = require('node:os');
+const { checkHost, checkPE, checkPython } = require('./windows-architecture');
 const { execFileSync } = require('node:child_process');
 const { buildSync } = require('esbuild');
 const { version, author, description, repository, license, licenseName, copyright } = require('../package.json');
 const lock = require('../package-lock.json');
+const buildInputs = require('./build-inputs.lock.json');
+const { digest, verifyDigest, verifyRuntime, portablePython, buildPolicy, verifyInputs, verifyReport } = require('./verify-build-inputs');
 const { version: tauriVersion, bundle: bundleConfig } = require('../src-tauri/tauri.conf.json');
 
 const { macOS, publisher, shortDescription, longDescription } = bundleConfig;
@@ -82,6 +86,7 @@ function checkMacOSPython(python, target) {
   if ((major - minimumMajor || minor - minimumMinor || patch - minimumPatch) > 0) {
     throw new Error(`Python at ${library} requires macOS ${deploymentTarget}. Use a Python 3.12 environment built for macOS ${macOS.minimumSystemVersion} or earlier.`);
   }
+  return { library, deploymentTarget };
 }
 
 const root = path.resolve(__dirname, '..');
@@ -95,13 +100,30 @@ if (!host || target !== host || !['darwin', 'win32'].includes(process.platform))
   throw new Error('Build the metadata sidecars on macOS or Windows using tools native to the target architecture.');
 }
 
-const python = path.join(root, '.venv', windows ? 'Scripts/python.exe' : 'bin/python');
+const pythonPath = windows ? 'Scripts/python.exe' : 'bin/python';
+const defaultPython = path.join(root, '.venv', pythonPath);
 const node = process.env.MUSIC_METADATA_SEA_NODE || process.execPath;
+if (windows) checkHost(host, node);
 const suffix = windows ? '.exe' : '';
 const backend = path.join(binaryDir, `music-backend-${target}${suffix}`);
 const workerName = `metadata-worker-${target}`;
 const worker = path.join(binaryDir, workerName + suffix);
 
+const targetInputs = buildInputs[target];
+const pythonInput = process.env.MUSIC_METADATA_CPYTHON_ARCHIVE;
+const policy = buildPolicy(process.env, process.argv.includes('--build'));
+const verificationRequired = policy === 'verified';
+const nodeLock = targetInputs?.node;
+const pythonLock = targetInputs?.python;
+if (verificationRequired && (!nodeLock || !pythonLock)) throw new Error('No verified build-input lock for this target.');
+if (verificationRequired && !pythonInput) throw new Error('Set MUSIC_METADATA_CPYTHON_ARCHIVE to the locked CPython distribution archive.');
+if (verificationRequired) verifyInputs(root, targetInputs, target, node);
+// Verify the pinned executable before asking it to report its identity.
+const nodeUpstream = Boolean(nodeLock);
+if (nodeUpstream) {
+  verifyRuntime(nodeLock, process.version, process.arch, 'Node SEA');
+  verifyDigest(node, nodeLock.executableSha256, 'Node SEA executable');
+}
 const nodeInfo = execFileSync(node, ['-p', '[process.arch, process.version, process.config.variables.node_shared].join(" ")'], { encoding: 'utf8' }).trim();
 if (nodeInfo !== `${process.arch} ${process.version} false`) {
   throw new Error('Set MUSIC_METADATA_SEA_NODE to the official, standalone Node.js binary matching the build version and architecture.');
@@ -111,7 +133,6 @@ if (process.platform === 'darwin') {
   if (target !== `${nodeArchitecture}-apple-darwin`) {
     throw new Error(`Use matching Node.js and Rust toolchains for ${target}.`);
   }
-  checkMacOSPython(python, target);
 }
 
 fs.mkdirSync(buildDir, { recursive: true });
@@ -119,35 +140,110 @@ fs.mkdirSync(binaryDir, { recursive: true });
 fs.mkdirSync(dist, { recursive: true });
 
 const run = (program, args) => execFileSync(program, args, { cwd: root, stdio: 'inherit' });
-const bundle = path.join(buildDir, 'backend.cjs');
-buildSync({ entryPoints: [path.join(root, 'src/main/index.js')], outfile: bundle, platform: 'node', format: 'cjs', bundle: true });
-const seaConfig = path.join(buildDir, 'sea.json');
-fs.writeFileSync(seaConfig, JSON.stringify({
-  main: bundle,
-  output: backend,
-  disableExperimentalSEAWarning: true,
-  execArgvExtension: 'none'
-}));
-run(node, ['--build-sea', seaConfig]);
+// A fresh environment ensures an already-installed package cannot bypass
+// pip's wheel hash checks or add undeclared PyInstaller hooks.
+const pythonStage = fs.mkdtempSync(path.join(buildDir, 'python-build-'));
+const report = path.join(buildDir, `provenance-${target}.json`);
+try {
+  fs.rmSync(report, { force: true });
+  const portable = verificationRequired ? portablePython(pythonLock, pythonInput, pythonStage) : null;
+  const python = portable?.executable || defaultPython;
+  if (windows) checkPython(python);
+  const [pythonVersion, architecture, interpreter] = execFileSync(python, ['-I', '-c',
+    'import os, platform, sys; print(platform.python_version()); print(platform.machine()); print(os.path.realpath(sys._base_executable))'
+  ], { encoding: 'utf8' }).trim().split(/\r?\n/u);
+  const expectedArch = windows ? 'amd64' : process.arch === 'arm64' ? 'arm64' : 'x86_64';
+  if (!pythonVersion.startsWith('3.12.') || architecture.toLowerCase() !== expectedArch) {
+    throw new Error(`Use native CPython 3.12 for ${target}.`);
+  }
+  if (portable) {
+    verifyRuntime(pythonLock, pythonVersion, architecture, 'CPython');
+    verifyDigest(interpreter, pythonLock.executableSha256, 'CPython base executable');
+  }
+  const venv = path.join(pythonStage, 'venv');
+  run(python, ['-I', '-m', 'venv', venv]);
+  const buildPython = path.join(venv, pythonPath);
+  if (windows) checkPE(buildPython);
+  const pipReport = path.join(pythonStage, 'install.json');
+  const wheelhouse = process.env.MUSIC_METADATA_PYTHON_WHEELHOUSE;
+  const index = wheelhouse
+    ? ['--no-index', '--find-links', path.resolve(wheelhouse)]
+    : ['--index-url', 'https://pypi.org/simple'];
+  execFileSync(buildPython, ['-I', '-m', 'pip', '--isolated', 'install', '--disable-pip-version-check', '--no-cache-dir',
+    '--require-hashes', '--only-binary=:all:', ...index, '--report', pipReport, '-r', 'requirements-build.txt'
+  ], { cwd: root, stdio: 'inherit', env: { ...process.env, PIP_CONFIG_FILE: devNull } });
+  run(buildPython, ['-I', '-m', 'pip', 'check']);
+  if (windows) checkPython(buildPython, venv);
+  const archive = windows ? {} : checkMacOSPython(buildPython, target);
+  if (portable) {
+    if (fs.realpathSync(archive.library) !== fs.realpathSync(portable.library)) {
+      throw new Error('PyInstaller selected a CPython library outside the verified distribution.');
+    }
+    verifyDigest(archive.library, pythonLock.librarySha256, 'PyInstaller CPython shared library');
+  }
+  const bundle = path.join(buildDir, 'backend.cjs');
+  buildSync({ entryPoints: [path.join(root, 'src/main/index.js')], outfile: bundle, platform: 'node', format: 'cjs', bundle: true });
+  const seaConfig = path.join(buildDir, 'sea.json');
+  fs.writeFileSync(seaConfig, JSON.stringify({
+    main: bundle,
+    output: backend,
+    disableExperimentalSEAWarning: true,
+    execArgvExtension: 'none'
+  }));
+  run(node, ['--build-sea', seaConfig]);
+  if (windows) checkPE(backend);
 
-const codesign = process.env.APPLE_SIGNING_IDENTITY;
-if (process.platform === 'darwin') {
-  run('codesign', ['--force', '--sign', codesign || '-', backend]);
+  const codesign = process.env.APPLE_SIGNING_IDENTITY;
+  if (process.platform === 'darwin') {
+    run('codesign', ['--force', '--sign', codesign || '-', backend]);
+  }
+
+  const pythonOptions = [
+    '-I', '-m', 'PyInstaller', '--noconfirm', '--clean', '--onefile', '--console',
+    '--distpath', binaryDir, '--workpath', pythonStage, '--specpath', pythonStage,
+    '--name', workerName
+  ];
+  if (process.platform === 'darwin' && codesign) pythonOptions.push('--codesign-identity', codesign);
+  execFileSync(buildPython, [...pythonOptions, 'backend/worker.py'], {
+    cwd: root, stdio: 'inherit', env: { ...process.env, PYINSTALLER_CONFIG_DIR: path.join(pythonStage, 'cache') }
+  });
+  fs.accessSync(worker, fs.constants.F_OK);
+  if (windows) checkPE(worker);
+  const wheels = JSON.parse(fs.readFileSync(pipReport, 'utf8')).install.map(({ metadata, download_info }) => ({
+    name: metadata.name, version: metadata.version,
+    wheel: decodeURIComponent(new URL(download_info.url).pathname.split('/').pop()),
+    source: wheelhouse ? 'Local wheel archive checked against PyPI SHA-256 in requirements' : download_info.url,
+    sha256: download_info.archive_info.hashes.sha256
+  }));
+  const rust = execFileSync('rustc', ['-vV'], { encoding: 'utf8' }).trim();
+  const inputs = ['requirements.txt', 'requirements-build.txt', 'package-lock.json', 'src-tauri/Cargo.lock',
+    'scripts/build-inputs.lock.json'];
+  const provenance = {
+    category: process.env.MUSIC_METADATA_BUILD_CATEGORY || 'default',
+    run: process.env.MUSIC_METADATA_BUILD_RUN,
+    policy, version, target, rust, node: { version: process.version, arch: process.arch, sha256: digest(node),
+      upstream: nodeUpstream ? { method: 'upstream archive member SHA-256', ...nodeLock } : null },
+    buildNode: { version: process.version, arch: process.arch, sha256: digest(process.execPath) },
+    esbuild: { version: require('esbuild').version },
+    python: { version: pythonVersion, arch: architecture, executableSha256: digest(interpreter),
+      library: archive.library && path.basename(archive.library), deploymentTarget: archive.deploymentTarget,
+      librarySha256: archive.library && digest(archive.library),
+      upstream: portable ? { method: 'upstream distribution archive SHA-256', ...pythonLock } : null },
+    wheels, locks: Object.fromEntries(inputs.map((file) => [file, digest(path.join(root, file))])),
+    sidecars: { 'music-backend': digest(backend), 'metadata-worker': digest(worker) }
+  };
+  if (verificationRequired) verifyReport(root, target, provenance);
+  fs.writeFileSync(report, JSON.stringify(provenance, null, 2) + '\n');
+  console.log(`Build inputs: ${policy}. Wrote ${path.relative(root, report)}.`);
+} finally {
+  fs.rmSync(pythonStage, { recursive: true, force: true });
 }
-
-const pythonOptions = [
-  '-m', 'PyInstaller', '--noconfirm', '--onefile', '--console',
-  '--distpath', binaryDir, '--workpath', buildDir, '--specpath', buildDir,
-  '--name', workerName
-];
-if (process.platform === 'darwin' && codesign) pythonOptions.push('--codesign-identity', codesign);
-run(python, [...pythonOptions, 'backend/worker.py']);
-fs.accessSync(worker, fs.constants.F_OK);
 
 fs.cpSync(path.join(root, 'src', 'renderer'), dist, {
   recursive: true,
   filter: (source) => path.basename(source) !== '.DS_Store'
 });
+fs.copyFileSync(path.join(root, 'THIRD_PARTY_LICENSES', 'NOTICES.txt'), path.join(dist, 'third-party-licenses.txt'));
 buildSync({
   entryPoints: [path.join(root, 'src/tauri/bridge.js')],
   outfile: path.join(dist, 'tauri-bridge.js'),

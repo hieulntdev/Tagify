@@ -1,5 +1,8 @@
 'use strict';
 
+const { providerRequest } = require('./provider-http');
+const { AppError } = require('../../shared/schemas');
+
 const { userAgent: appUserAgent } = require('../application');
 
 const { setTimeout: delay } = require('node:timers/promises');
@@ -103,12 +106,12 @@ function validateLrc(value) {
   return { valid: errors.length === 0, errors };
 }
 
-class LrclibError extends Error {
-  constructor(code, message, details) { super(message); this.name = 'LrclibError'; this.code = code; this.details = details; }
+class LrclibError extends AppError {
+  constructor(code, message, details) { super(code, message, details); this.name = 'LrclibError'; }
 }
 
 class LrclibService {
-  constructor({ fetchImpl = globalThis.fetch, userAgent = appUserAgent, minInterval = 350, timeout = 12000, retries = 2, random = Math.random } = {}) {
+  constructor({ fetchImpl, userAgent = appUserAgent, minInterval = 350, timeout = 12000, retries = 2, random = Math.random } = {}) {
     this.fetchImpl = fetchImpl; this.userAgent = userAgent; this.minInterval = minInterval;
     this.timeout = timeout; this.retries = retries; this.random = random; this.lastRequest = 0;
     this.queue = Promise.resolve(); this.cache = new Map();
@@ -127,15 +130,18 @@ class LrclibService {
           this.lastRequest = Date.now();
           const timeoutSignal = AbortSignal.timeout(this.timeout);
           const combined = signal ? AbortSignal.any([signal, timeoutSignal]) : timeoutSignal;
-          const response = await this.fetchImpl(url, { signal: combined, headers: { Accept: 'application/json', 'User-Agent': this.userAgent } });
+          const response = await providerRequest('lrclib', url, { fetchImpl: this.fetchImpl, signal: combined, headers: { Accept: 'application/json', 'User-Agent': this.userAgent } });
           phase = 'read';
           if (response.status === 404) return { notFound: true, data: null };
           if (response.ok) {
             const type = response.headers?.get?.('content-type') || '';
-            if (type && !type.includes('json')) throw new LrclibError('LRCLIB_INVALID_RESPONSE', 'LRCLIB returned a non-JSON response.');
+            if (type && !type.includes('json')) {
+              response.discard();
+              throw new LrclibError('LRCLIB_INVALID_RESPONSE', 'LRCLIB returned a non-JSON response.');
+            }
             try { return { notFound: false, data: await response.json() }; }
             catch (error) {
-              if (error?.name === 'TimeoutError') throw error;
+              if (error?.name === 'TimeoutError' || error?.code === 'NETWORK_RESPONSE_TOO_LARGE') throw error;
               throw new LrclibError('LRCLIB_INVALID_RESPONSE', 'LRCLIB returned malformed JSON.');
             }
           }
@@ -149,13 +155,13 @@ class LrclibService {
             const retryDate = Date.parse(retryHeader);
             if (Number.isFinite(retryDate)) retryMilliseconds = Math.max(0, retryDate - Date.now());
           }
-          const backoff = retryMilliseconds !== null ? retryMilliseconds : Math.min(4000, 400 * (2 ** attempt)) + Math.round(this.random() * 200);
+          const backoff = retryMilliseconds !== null ? Math.min(retryMilliseconds, 30000) : Math.min(4000, 400 * (2 ** attempt)) + Math.round(this.random() * 200);
           await delay(backoff, undefined, { signal });
         } catch (error) {
           if (signal?.aborted || error?.name === 'AbortError') throw Object.assign(new Error('Lyrics lookup was cancelled.'), { name: 'AbortError', code: 'ABORT_ERR' });
-          if (error instanceof LrclibError && !['LRCLIB_UNAVAILABLE', 'LRCLIB_RATE_LIMITED'].includes(error.code)) throw error;
+          if (error instanceof AppError && !['LRCLIB_UNAVAILABLE', 'LRCLIB_RATE_LIMITED'].includes(error.code)) throw error;
           const timedOut = error?.name === 'TimeoutError';
-          if (attempt >= this.retries) throw new LrclibError(timedOut ? (phase === 'connect' ? 'LRCLIB_CONNECT_TIMEOUT' : 'LRCLIB_READ_TIMEOUT') : error?.code || 'LRCLIB_NETWORK_ERROR', timedOut ? `LRCLIB ${phase} timed out.` : error?.message || 'LRCLIB request failed.');
+          if (attempt >= this.retries) throw new LrclibError(timedOut ? (phase === 'connect' ? 'LRCLIB_CONNECT_TIMEOUT' : 'LRCLIB_READ_TIMEOUT') : 'LRCLIB_NETWORK_ERROR', timedOut ? `LRCLIB ${phase} timed out.` : 'LRCLIB request failed.');
           await delay(Math.min(4000, 400 * (2 ** attempt)) + Math.round(this.random() * 200), undefined, { signal });
         }
       }

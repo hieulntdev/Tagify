@@ -9,7 +9,8 @@
       "script": "npm run prepare:desktop",
       "wait": true
     },
-    "beforeBuildCommand": "npm run prepare:desktop",
+    "beforeBuildCommand": "npm run prepare:desktop -- --build",
+    "beforeBundleCommand": "node scripts/verify-build-inputs.js",
     "frontendDist": "../dist"
   },
   "app": {
@@ -37,7 +38,10 @@
     "active": true,
     "publisher": "hieulntdev",
     "license": "Freeware",
-    "resources": { "../LICENSE": "LICENSE" },
+    "resources": {
+      "../LICENSE": "LICENSE",
+      "../THIRD_PARTY_LICENSES/": "THIRD_PARTY_LICENSES/"
+    },
     "copyright": "Copyright © 2026 Hieu LNT. All rights reserved.",
     "shortDescription": "Local-first music metadata editor",
     "longDescription": "Local-first music metadata editor",

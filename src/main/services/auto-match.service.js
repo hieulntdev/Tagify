@@ -1,7 +1,7 @@
 'use strict';
 
 const { WRITABLE_FIELDS } = require('../../shared/constants');
-const { metadataPatch } = require('../../shared/schemas');
+const { metadataPatch, publicError } = require('../../shared/schemas');
 const { parseFilename, VERSION_PATTERN } = require('./filename-query');
 const { DURATION_MATCH_WINDOW } = require('./metadata-match.service');
 const { comparable, textMatches, presentText, presentList, releaseDate, hasCompleteMetadata, filenameMetadata, matchesTwoFields } = require('./match-fields');
@@ -118,7 +118,7 @@ async function selectBestMatch(record, result, { coverUrl, stageArtwork, signal 
         artwork = await stageArtwork(winner.artworkUrl, signal);
       } catch (error) {
         signal?.throwIfAborted();
-        artworkErrors.push({ source: winner.candidate.source, code: error.code || 'ARTWORK_STAGE_FAILED', message: error.message });
+        artworkErrors.push({ source: winner.candidate.source, ...publicError(error, 'ARTWORK_STAGE_FAILED') });
       }
       if (!artwork) {
         const failedUrl = winner.artworkUrl;

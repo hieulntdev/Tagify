@@ -1,4 +1,26 @@
 fn main() {
+    for key in ["MUSIC_METADATA_BUILD_CATEGORY", "MUSIC_METADATA_VERIFY_BUILD_INPUTS",
+                "MUSIC_METADATA_CPYTHON_ARCHIVE", "TAURI_CONFIG"] {
+        println!("cargo:rerun-if-env-changed={key}");
+    }
+    let category = std::env::var("MUSIC_METADATA_BUILD_CATEGORY").unwrap_or_default();
+    if std::env::var("PROFILE").unwrap() == "release" || matches!(category.as_str(), "security-test" | "release") {
+        let target = std::env::var("TARGET").unwrap();
+        for path in ["../scripts", "../package.json", "../package-lock.json", "../requirements.txt",
+                     "../requirements-build.txt", "Cargo.lock", "Cargo.toml", "tauri.conf.json",
+                     "tauri.macos.release.conf.json", "binaries"] {
+            println!("cargo:rerun-if-changed={path}");
+        }
+        println!("cargo:rerun-if-changed=../.desktop-build/provenance-{target}.json");
+        let verification = std::process::Command::new("node")
+            .args(["../scripts/verify-build-inputs.js", &target])
+            .env_remove("TAURI_ENV_DEBUG")
+            .output().expect("verify Tagify build inputs");
+        assert!(verification.status.success(), "Build input verification failed: {}",
+            String::from_utf8_lossy(&verification.stderr));
+        let digest = String::from_utf8(verification.stdout).unwrap();
+        println!("cargo:rustc-env=TAGIFY_PROVENANCE_SHA256={}", digest.trim());
+    }
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("macos") {
         let object = std::path::PathBuf::from(std::env::var_os("OUT_DIR").unwrap())
             .join("macos_quit.o");

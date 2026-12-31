@@ -4,6 +4,21 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { AppError } = require('../../shared/schemas');
 
+function outputAccessError(error) {
+  if (error.code === 'EROFS') return new AppError('OUTPUT_READ_ONLY', 'The Output filesystem is read-only. Choose a writable Output Folder.');
+  if (['EACCES', 'EPERM'].includes(error.code)) {
+    return new AppError('OUTPUT_PERMISSION_DENIED', 'Permission was denied in the Output Folder. Check its permissions or choose a different folder.');
+  }
+  if (['ENODEV', 'ENXIO', 'EIO', 'ESTALE', 'ENETDOWN', 'ENETUNREACH', 'EHOSTUNREACH', 'ETIMEDOUT'].includes(error.code)) {
+    return new AppError('OUTPUT_UNAVAILABLE', 'The Output volume is unavailable. Reconnect it and choose the Output Folder again.');
+  }
+  if (error.code === 'ENAMETOOLONG') return new AppError('OUTPUT_PATH_TOO_LONG', 'Choose an Output Folder with a shorter path.');
+  if (['ENOTDIR', 'ELOOP', 'EINVAL'].includes(error.code)) {
+    return new AppError('INVALID_OUTPUT_PATH', 'The Output path is invalid. Choose the Output Folder again.');
+  }
+  return new AppError('OUTPUT_NOT_FOUND', 'The selected Output Folder cannot be accessed. Choose it again.');
+}
+
 function canonicalDirectory(folder) {
   if (typeof folder !== 'string' || !folder.trim()) {
     throw new AppError('OUTPUT_NOT_SELECTED', 'Choose an Output Folder before previewing or saving.');
@@ -11,15 +26,15 @@ function canonicalDirectory(folder) {
   let resolved;
   try {
     resolved = fs.realpathSync.native(path.resolve(folder));
-  } catch {
-    throw new AppError('OUTPUT_NOT_FOUND', 'The selected Output Folder no longer exists. Choose it again.');
+  } catch (error) {
+    throw outputAccessError(error);
   }
   let details;
   try { details = fs.statSync(resolved); }
-  catch { throw new AppError('OUTPUT_NOT_FOUND', 'The selected Output Folder cannot be accessed.'); }
+  catch (error) { throw outputAccessError(error); }
   if (!details.isDirectory()) throw new AppError('INVALID_OUTPUT_PATH', 'The selected Output path is not a folder.');
   try { fs.accessSync(resolved, fs.constants.R_OK | fs.constants.W_OK); }
-  catch { throw new AppError('OUTPUT_NOT_WRITABLE', 'The selected Output Folder is not writable.'); }
+  catch (error) { throw outputAccessError(error); }
   return resolved;
 }
 

@@ -45,3 +45,19 @@ test('batch preview validates a per-file metadata and artwork snapshot', () => {
   assert.throws(() => batchPreviewItems([]), { code: 'BATCH_SAVE_LIMIT' });
   assert.throws(() => batchPreviewItems(Array.from({ length: 51 }, (_, index) => ({ fileId: `track-${index}` }))), { code: 'BATCH_SAVE_LIMIT' });
 });
+
+test('public errors keep safe publication state and exclude raw diagnostic data', () => {
+  const { AppError, publicError } = require('../../src/shared/schemas');
+  const secret = 'FAKE_CREDENTIAL_MARKER';
+  const error = new AppError('PARTIAL_PUBLISH', `Could not write /private/PRIVATE_MARKER\nAuthorization: Bearer ${secret}`, {
+    state: 'partial',
+    targets: [{ path: '/private/PRIVATE_MARKER', state: 'published', error: secret }],
+    headers: { authorization: secret },
+    nested: { endpoint: `https://example.invalid/?token=${secret}` }
+  });
+  const result = publicError(error);
+  assert.equal(result.code, 'PARTIAL_PUBLISH');
+  assert.deepEqual(result.details, { state: 'partial', targets: [{ state: 'published' }] });
+  assert.doesNotMatch(JSON.stringify(result), /MARKER/u);
+  assert.doesNotMatch(publicError(new Error(secret)).message, /MARKER/u);
+});

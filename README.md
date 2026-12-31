@@ -2,7 +2,7 @@
 
 A local-first Tauri v2 desktop utility for reviewing and editing audio metadata. It uses the system WebView, an HTML/CSS/JavaScript frontend, and a Python/Mutagen worker. MusicBrainz, iTunes, Deezer, optional Discogs, and AcoustID fingerprint results are suggestion sources only. Changes reach audio files only through the explicit Preview & Save flow.
 
-Tagify 1.4.0 targets macOS 13.5 or later on Apple Silicon and Intel, and Windows x64 with WebView2.
+Tagify 1.4.0 is freeware with an internal Apple Silicon test build. Public distribution is on hold. [GitHub Releases](https://github.com/hieulntdev/Tagify/releases) is the only official distribution channel for Tagify Desktop. Distribution uses native installers without Docker, Docker Hub or other container registries.
 
 - `src/renderer` contains the UI and browser state.
 - `src/tauri/bridge.js` connects `window.musicApp` to Tauri commands and events.
@@ -81,7 +81,7 @@ the app checks for it before running `fpcalc` and never includes it in logs. Con
 
 ## Development
 
-Install standalone Node.js 26.13.1 with npm, native Python 3.12, and stable Rust. Use Xcode Command Line Tools on macOS. On Windows, install the Visual Studio C++ build tools, Windows SDK, and Microsoft Edge WebView2. See [Tauri prerequisites](https://v2.tauri.app/start/prerequisites/).
+Install standalone Node.js 26.15.1 with npm, native Python 3.12, and Rust 1.94 or later. The locked Tauri dependency graph requires Rust 1.94. Verified packaging uses the exact Rust toolchain in `scripts/build-inputs.lock.json`. Use Xcode Command Line Tools on macOS. On Windows, install the Visual Studio C++ build tools, Windows SDK, and Microsoft Edge WebView2. See [Tauri prerequisites](https://v2.tauri.app/start/prerequisites/).
 
 On macOS, use a portable Python 3.12 build targeting macOS 13.5 or earlier, such as [Python Build Standalone](https://docs.astral.sh/python-build-standalone/). The build checks the architecture and deployment target of the Python library that will be embedded in the worker. From the Tauri repository:
 
@@ -101,30 +101,42 @@ npm ci
 npm start
 ```
 
+The desktop build installs the SHA-256-locked Python wheels into a fresh build environment. To build offline, populate a wheel directory with `python -m pip download --require-hashes --only-binary=:all: -r requirements-build.txt -d <directory>` on the target and set `MUSIC_METADATA_PYTHON_WHEELHOUSE` to its absolute path. Build provenance is recorded at `.desktop-build/provenance-<target>.json`.
+
+For macOS ARM64 Security Verification TEST and RELEASE, set `MUSIC_METADATA_BUILD_CATEGORY` to `security-test` or `release`. Set `MUSIC_METADATA_NODE_ARCHIVE` and `MUSIC_METADATA_CPYTHON_ARCHIVE` to the absolute paths of the locked archives. Use the matching standalone Node executable for npm and SEA. The build checks the archives, executables, Python library, Rust tools, manifests and installed wheels against `scripts/build-inputs.lock.json`. Cargo and the bundle hook check the provenance and sidecar digests again. Update the reviewed manifest digests when changing pinned inputs or release metadata.
+
+Packaging defaults to verified inputs. For an ordinary personal TEST with the default Tauri configuration, set `MUSIC_METADATA_BUILD_CATEGORY=test` for that command. The report records `local-test` when using local inputs. Development preparation can record `local-development`. The legacy flag `MUSIC_METADATA_VERIFY_BUILD_INPUTS=1` still requires verification. A release configuration or security build requires the verified policy even when that flag is unset. Targets without an input lock can run local tests only.
+
 If your macOS Node distribution links Homebrew libraries, set `MUSIC_METADATA_SEA_NODE` to the official Node executable of the same version and architecture. This produces the standalone backend. No development web server is required. Development and packaged builds share the Tagify profile. Use a separate test profile for isolated testing.
 
 ## Build and distribution
 
 Build on the target operating system and architecture so that Tagify and both sidecars use the same architecture.
 
-| Target | Packages |
-| --- | --- |
-| macOS arm64 (Apple Silicon) | `Tagify.app` and `.dmg` |
-| macOS x64 (Intel) | `Tagify.app` and `.dmg` |
-| Windows x64 | NSIS `*-setup.exe` and WiX `.msi` |
+| Wave | Native target | Verification filesystem | Distribution installer | Status |
+| --- | --- | --- | --- | --- |
+| 1 | macOS arm64 (Apple Silicon) | APFS | DMG containing `Tagify.app` | ON_HOLD / BLOCKED |
+| 2 | Windows x64 | NTFS | NSIS `*-setup.exe` | BLOCKED |
+| 3 | macOS x64 (Intel) | APFS | DMG containing `Tagify.app` | DEFERRED |
+
+Each wave requires native evidence and separate approval. WiX MSI is deferred. Verification covers local APFS and NTFS as listed above. exFAT, FAT32, SMB, UNC, network drives and other storage configurations are outside the current support claims.
+
+The strict input lock and artifact verifier currently cover macOS ARM64. Both x64 targets need native inputs, a reviewed target lock and matching verification before release packaging. The commands below describe the intended bundles.
 
 ### Test builds
+
+Set `MUSIC_METADATA_BUILD_CATEGORY=test` for an ordinary personal test.
 
 ```sh
 # macOS, from the native architecture
 npm run build -- --bundles app,dmg -- --locked
 # Windows x64, in PowerShell
-npm run build -- --bundles nsis,msi -- --locked
+npm run build -- --bundles nsis -- --locked
 ```
 
 Tauri creates packages under `src-tauri/target/release/bundle`. The default macOS configuration uses ad-hoc signing for local tests. Place verified test packages in `build/test/<os>/<arch>/<version>/` and retain the original bundle names.
 
-The packages ship both backend executables. End users need the system WebView. macOS builds target macOS 13.5 and later with WKWebView. Supported Windows 10/11 versions use the Evergreen WebView2 Runtime, which the installer can fetch if needed. `fpcalc` remains optional. Portable Windows distribution would require the app plus both sidecar executables and a preinstalled compatible WebView2. Windows ARM64 requires native ARM64 Node, Rust, Python, and PyInstaller support, plus native verification. Separate macOS bundles avoid mixing incompatible architectures in the Node/Python sidecars.
+The packages ship both backend executables. Verify macOS 13.5 or later with WKWebView and Windows 10/11 with Evergreen WebView2 on the corresponding native targets. Check the NSIS installer’s WebView2 bootstrapper when the runtime is missing. `fpcalc` remains optional.
 
 ### Release versioning
 
@@ -134,7 +146,7 @@ For a new release, compare all changes with the latest published release. Increm
 
 ### Release builds
 
-Use the macOS release configuration to enable Hardened Runtime and allow V8 JIT. Install a valid Developer ID Application identity in the keychain and set `APPLE_SIGNING_IDENTITY` to that identity. PyInstaller and Tauri use it to sign the worker and its embedded Python libraries with the same Team ID. With ad-hoc signing, Tauri can produce the bundles, but macOS blocks the worker from loading Python under Hardened Runtime. Configure notarization credentials for external distribution. On Windows, use the NSIS and WiX build command above and configure Authenticode for external distribution. [Tauri macOS signing](https://v2.tauri.app/distribute/sign/macos/) · [Tauri Windows signing](https://v2.tauri.app/distribute/sign/windows/)
+Use the macOS release configuration to enable Hardened Runtime and allow V8 JIT. Install a valid Developer ID Application identity in the keychain and set `APPLE_SIGNING_IDENTITY` to that identity. PyInstaller and Tauri use it to sign the worker and its embedded Python libraries with the same Team ID. With ad-hoc signing, Tauri can produce the bundles, but macOS blocks the worker from loading Python under Hardened Runtime. Configure notarization credentials for external distribution. On Windows, use the NSIS command above and configure Authenticode for external distribution. [Tauri macOS signing](https://v2.tauri.app/distribute/sign/macos/) · [Tauri Windows signing](https://v2.tauri.app/distribute/sign/windows/)
 
 ```sh
 npm run build -- --bundles app,dmg --config src-tauri/tauri.macos.release.conf.json -- --locked
@@ -142,15 +154,33 @@ npm run build -- --bundles app,dmg --config src-tauri/tauri.macos.release.conf.j
 
 Place verified release packages in `build/release/<os>/<arch>/<version>/` with their original names. Verify the app and both sidecars on the target architecture, run the packaged backend test, and launch with a separate test profile before replacing an existing package of the same version. [Build and cleanup rules](AGENTS.md)
 
-For installation, open the DMG on macOS and drag the app to Applications. On Windows x64, run the NSIS `-setup.exe` or the WiX `.msi` installer.
+For installation, open the DMG on macOS and drag the app to Applications. On Windows x64, run the NSIS `-setup.exe` installer.
+
+### GitHub Actions and release assets
+
+Final Technical Closure preserves OD-01–21. Hardening phases 1–8 are complete and RP-01 is owner-verified. Technical preparation is closed with external blockers. Legal review is pending, runtime security awaits an upstream fix, and signing and notarization are blocked. Source Publication is NO-GO, RP-05 is ON_HOLD and Public Release is NOT_RELEASE_READY.
+
+1. Follow Source First. Obtain clearance and separate Owner approval for the exact public source hash before pushing. For a candidate, satisfy the pre-candidate gates for the approved wave, including legal clearance, verified runtime remediation, signing, locked inputs, delta tests, upgrade baseline and live-test controls.
+2. The [native workflow](.github/workflows/native-release.yml) accepts manual dispatch only. It requires a protected `tagify-wave-1` environment with Owner review and the approved commit in both `TAGIFY_SOURCE_APPROVED_SHA` and `TAGIFY_WAVE1_BUILD_SHA`. Use an authorized, isolated macOS ARM64 runner labeled `tagify-release` with APFS, the locked tools and archives, and the approved signing identity. Keep inputs outside the checkout. The workflow verifies the native build locally and has read-only repository access.
+3. Complete the candidate checks on the exact installer, including signing, notarization, stapling, Gatekeeper, packaged tests, installation, upgrade, recovery and production smoke. Recheck provenance against the final DMG after any signing changes. Use the local release checklist in `archive/tagify-normalization/reports/RELEASE_READINESS_REPORT.md`.
+4. Prepare an isolated asset directory with the original installer, `provenance.json`, a candidate-specific `THIRD_PARTY_COMPONENTS.json`, the matching third-party notices and licenses, and the approved corresponding source archive including required vendor sources, patches and build instructions. Verify the source manifest and hashes against the candidate. The checkout SBOM documents an incomplete internal test inventory. GitHub's generated source downloads alone cannot establish correspondence.
+5. On the same runner, retain the locked Node executable, `CARGO_TARGET_DIR`, sidecars and build provenance. Set `TAGIFY_CORRESPONDING_SOURCE_SHA256` and `TAGIFY_SBOM_SHA256` to the reviewed hashes. The CycloneDX SBOM must match the version and carry the final DMG hash in `tagify:artifact-dmg-sha256`. Run the following command with absolute paths and a fresh output directory outside the checkout.
+
+   ```sh
+   node scripts/prepare-release-assets.js "$candidate" "$source_tar_gz" "$sbom" "$assets"
+   ```
+
+   The candidate is the workflow's `$CARGO_TARGET_DIR/verified` directory. The script verifies the build again, collects the assets locally and checks `SHA256SUMS`. After all six gates pass, obtain separate Owner approval for the final binary set by hash. Attach only that set to the approved GitHub Release. The workflow creates no tag, release or public upload.
 
 ## Profiles
 
-Tagify uses `~/Library/Application Support/com.tagify.tauri` on macOS and `%APPDATA%\com.tagify.tauri` on Windows. Data in the previous `com.musicmetadataeditor.tauri` profile stays there. The app stores settings JSON, SQLite cache and audit data, and optional provider credentials locally. Output Folder and pending drafts remain session state.
+Tagify uses `~/Library/Application Support/com.tagify.tauri` on macOS and `%APPDATA%\com.tagify.tauri` on Windows. Data in the previous `com.musicmetadataeditor.tauri` profile stays there. Tagify stores optional Discogs and AcoustID credentials in Apple Keychain or Windows Credential Manager. Legacy credentials in the active profile are removed from Settings after the system store returns matching values. An interrupted migration retries on the next Settings load. If Keychain prompts after an ad-hoc rebuild, authorize the current Tagify application to continue using the credential. Output Folder and pending drafts remain session state.
 
 An existing profile can provide initial column widths through its `import-column-widths.json` file. Tagify uses those widths when the WebView has no saved widths.
 
 For local launch tests, use a dedicated profile outside `build/`. Set `MUSIC_METADATA_WEBVIEW_EPHEMERAL=1` and pass the absolute test profile path in `MUSIC_METADATA_DATA_DIR`. Tauri honors this override only in ephemeral mode.
+
+To test native credentials in an ephemeral profile, also set `MUSIC_METADATA_CREDENTIAL_TEST_NAMESPACE` to a unique 32-character hexadecimal value and reuse it only for restarts of that test. Ephemeral runs without an identifier cannot write to the credential store. Use synthetic values and remove only items created by the test.
 
 ## Tests
 
@@ -168,7 +198,7 @@ For a packaged macOS app, set `MUSIC_METADATA_BUNDLE_DIR` to the absolute `Tagif
 
 ## Source checkout
 
-Keep internal reports and temporary test evidence in the ignored `archive/tagify-normalization/` directory. Retain the regression fixtures, `THIRD_PARTY_LICENSES/` and `THIRD_PARTY_COMPONENTS.json` with the source. The local archive index records the original paths and checksums.
+Keep internal reports and temporary test evidence in the ignored `archive/tagify-normalization/` directory. Keep the archive local and exclude it from GitHub, including Actions uploads and release assets. Retain the regression fixtures, `THIRD_PARTY_LICENSES/` and `THIRD_PARTY_COMPONENTS.json` with the source. The local archive index records the original paths and checksums.
 
 Keep source, `tests/`, manifests, lockfiles, app icons, and build scripts in Git. `.gitignore` excludes installed dependencies, generated frontend files, native build output, test and release packages, and local profiles. `.desktop-build/` is the working directory for sidecar bundling. If a portable Python installation lives there, recreate `.venv` after cleaning that installation.
 
@@ -200,7 +230,7 @@ Supported writable families are FLAC, MP3, M4A/ALAC, OGG Vorbis, Opus, and AIFF,
 - If the worker reports that Python is unavailable during development, rerun the installation
   steps and verify `.venv/bin/python --version` (macOS) or
   `.venv\Scripts\python.exe --version` (Windows).
-- If `npm ci` reports a Node.js engine error, install standalone Node.js 26.13.1 and
+- If `npm ci` reports a Node.js engine error, install standalone Node.js 26.15.1 and
   retry.
 - Fingerprint matching requires both `fpcalc` and an AcoustID API key. Verify
   the executable with `fpcalc -version`, then configure the key in Settings.

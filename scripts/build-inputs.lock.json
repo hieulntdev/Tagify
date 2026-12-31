@@ -1,0 +1,47 @@
+{
+  "aarch64-apple-darwin": {
+    "node": {
+      "version": "v26.15.1",
+      "arch": "arm64",
+      "source": "https://nodejs.org/dist/v26.15.1/node-v26.15.1-darwin-arm64.tar.xz",
+      "evidence": "https://nodejs.org/dist/v26.15.1/SHASUMS256.txt",
+      "archiveSha256": "6c0bb15defe2f5ce840456c1fbb47a9e53a5783ae6a6da0014b73bb81f0d2d20",
+      "executableSha256": "7bc30ef77e903a8c55b5a37593066215598f18069d0f054d4b90db5011749470"
+    },
+    "python": {
+      "version": "3.12.16",
+      "arch": "arm64",
+      "source": "https://github.com/astral-sh/python-build-standalone/releases/download/20261215/cpython-3.12.16%2B20261215-aarch64-apple-darwin-install_only.tar.gz",
+      "evidence": "https://api.github.com/repos/astral-sh/python-build-standalone/releases/tags/20261215",
+      "archiveSha256": "8f49cf65aeaf5f9e412ba809c8fd298bdd062e51995dcbe68fc566d70495ead4",
+      "executableSha256": "60b92ea380b84edf9c1d5ab1a7c97fbe1e2e65ff39fb4345a8389ca21c1b0350",
+      "librarySha256": "448c8c8dba5c34b409dfef96bf8de40ab454ceffc5c0a2c9807f7cb66e1d649b"
+    },
+    "rust": {
+      "version": "1.100.1",
+      "evidence": "https://static.rust-lang.org/dist/channel-rust-1.100.1.toml",
+      "rustcSha256": "e0dcbc50f9763a8e66cc16316bf6d70193897fa7059573f6fbedc5d4fad47359",
+      "cargoSha256": "432da83b271c72c79fcb29a09d71a29f1fc6e7ccb09253545b7b0e1175908808"
+    },
+    "manifests": {
+      "package.json": "3af0c868e01b69e4b55fc95195131f54074d5e12996891cf93108a12351e27b2",
+      "package-lock.json": "1888f4c065694b2608fa0421e086d2f2f465fb01ff404de88fed1c347924ea57",
+      "src-tauri/Cargo.toml": "5827718dabeea6cd4eb22f60e98efe430ea0a9177e223eccf6bdc4d99a0a6841",
+      "src-tauri/Cargo.lock": "5c5f2d868ccad9d1c8bcc43e6f32b7944730db7b85692ec1c054a52d6f77e396",
+      "src-tauri/tauri.conf.json": "d2915d4433d907df9e8c9ccbf492b750a05025a093d36080e825c06e72335637",
+      "src-tauri/tauri.macos.release.conf.json": "cc632a212a99ebd4281f7f6ab6cc48bed3da01b195777091177414b03dc28bf0",
+      "requirements.txt": "480e16038eeaeaa899ff0b81c1b5731b4cf7f98d929ee6c1b2eeb872cf03cb7e",
+      "requirements-build.txt": "620f13da3a0dfe4fbcf3ea8c95f6de4e790b07982c47f84ad293c45345ed04d0"
+    },
+    "wheels": {
+      "mutagen-1.47.0-py3-none-any.whl": "edd96f50c5907a9539d8e5bba7245f62c9f520aef333d13392a79a4f70aca719",
+      "pillow-13.0.0-cp312-cp312-macosx_11_0_arm64.whl": "fc481f742ccda20e9ed760b8f978dff50f2a4e9bc253ac167fb0a05b0783ef52",
+      "pyinstaller-6.22.3-py3-none-macosx_10_13_universal2.whl": "052f4a1cd4f81092ccb7a18fe8ebc9ecf832a5917317e39fb3775af4e959b253",
+      "altgraph-0.17.5-py2.py3-none-any.whl": "f3a22400bce1b0c701683820ac4f3b159cd301acab067c51c653e06961600597",
+      "macholib-1.16.4-py2.py3-none-any.whl": "da1a3fa8266e30f0ce7e97c6a54eefaae8edd1e5f86f3eb8b95457cae90265ea",
+      "packaging-26.4-py3-none-any.whl": "81383611a09c1bc0b08b76e0fd5829d7c6824c65b27a6aee339da133f4233ea2",
+      "pyinstaller_hooks_contrib-2026.11-py3-none-any.whl": "20709535dc4e30d19b1767097ce622f40e12c3112b88d084a1289d01f1183f1b",
+      "setuptools-84.2.1-py3-none-any.whl": "ca140b45d5325a9478f880e351484f62fef15f336462e449ca0c03c873d589c2"
+    }
+  }
+}

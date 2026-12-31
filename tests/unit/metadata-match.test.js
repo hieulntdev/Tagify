@@ -109,11 +109,11 @@ test('one provider failure does not discard successful provider candidates', asy
 });
 
 test('iTunes provider maps real API fields without inventing absent values', async () => {
-  const fetchImpl = async () => ({ ok: true, json: async () => ({ results: [{
+  const fetchImpl = async () => Response.json({ results: [{
     trackId: 42, trackName: 'Track', artistName: 'Artist', collectionName: 'Release',
     trackTimeMillis: 201000, releaseDate: '2025-01-01T00:00:00Z', trackNumber: 3,
     primaryGenreName: 'Pop', artworkUrl100: 'https://example.invalid/art.jpg'
-  }] }) });
+  }] });
   const service = new ITunesProvider({ fetchImpl, minInterval: 0, retries: 0 });
   const [result] = await service.searchTrack({ metadata: { title: 'Track', artist: ['Artist'] } });
   assert.equal(result.sourceId, '42');
@@ -127,7 +127,7 @@ test('a duration-only track safely returns no metadata query instead of throwing
     async search() { requests += 1; return []; },
     coverArtUrl() { return null; }
   });
-  const fetchImpl = async () => { requests += 1; return { ok: true, json: async () => ({}) }; };
+  const fetchImpl = async () => { requests += 1; return Response.json({}); };
   const service = new MetadataMatchService({ providers: [
     musicBrainz,
     new ITunesProvider({ fetchImpl, minInterval: 0, retries: 0 }),

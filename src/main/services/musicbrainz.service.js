@@ -1,5 +1,7 @@
 'use strict';
 
+const { providerRequest } = require('./provider-http');
+const { AppError } = require('../../shared/schemas');
 const { userAgent: appUserAgent } = require('../application');
 
 const { setTimeout: delay } = require('node:timers/promises');
@@ -79,7 +81,7 @@ class MusicBrainzService {
       try {
         const timeout = AbortSignal.timeout(15000);
         const signal = options.signal ? AbortSignal.any([options.signal, timeout]) : timeout;
-        const response = await fetch(url, {
+        const response = await providerRequest('musicbrainz', url, {
           headers: { 'User-Agent': this.userAgent, Accept: 'application/json' },
           signal
         });
@@ -92,13 +94,12 @@ class MusicBrainzService {
         if (response.status !== 429 && response.status < 500) throw Object.assign(new Error(`MusicBrainz returned HTTP ${response.status}.`), { code: 'NETWORK_ERROR' });
         lastError = new Error(`MusicBrainz is temporarily unavailable (HTTP ${response.status}).`);
       } catch (error) {
-        if (options.signal?.aborted) throw error;
+        if (options.signal?.aborted || error instanceof AppError) throw error;
         lastError = error;
       }
     }
-    throw Object.assign(new Error(lastError?.message || 'MusicBrainz request failed.', { cause: lastError }), {
-      code: 'NETWORK_TIMEOUT'
-    });
+    throw new AppError('NETWORK_TIMEOUT',
+      lastError?.name === 'TimeoutError' ? 'MusicBrainz request timed out.' : 'MusicBrainz request failed.');
   }
 
   async search(record, options = {}, context = {}) {

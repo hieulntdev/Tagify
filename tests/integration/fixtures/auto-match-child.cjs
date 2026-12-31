@@ -15,6 +15,7 @@ if (require.main === module) {
       await delay(500);
       result = { workerVersion: 'fixture', mutagenAvailable: true };
     }
+    else if (action === 'authorize_import') result = payload.paths;
     else if (action === 'scan') result = {
       records: payload.paths.map((absolutePath, index) => ({
         fileId: 'fixture-' + index,
@@ -31,14 +32,17 @@ if (require.main === module) {
         status: {}
       }))
     };
-    else if (action !== 'shutdown') throw new Error('Unexpected worker action: ' + action);
+    else if (!['shutdown', 'authorize_import', 'reset_import'].includes(action)) throw new Error('Unexpected worker action: ' + action);
     process.stdout.write(JSON.stringify({ requestId, ok: true, result }) + '\n');
     if (action === 'shutdown') lines.close();
   });
 } else {
   const spawn = childProcess.spawn;
   childProcess.spawn = (program, args, options) => spawn(program, [__filename, ...args], options);
-  globalThis.fetch = async (url) => {
+  const http = require('../../../src/main/services/provider-http');
+  const request = http.providerRequest;
+  http.providerRequest = (provider, url, options) => request(provider, url, { ...options, fetchImpl: mockFetch });
+  async function mockFetch(url) {
     const parsed = new URL(url);
     if (parsed.href.includes('Complete')) throw new Error('Complete tracks must not reach providers');
     if (parsed.hostname === 'itunes.apple.com') {
@@ -52,5 +56,5 @@ if (require.main === module) {
     if (parsed.hostname === 'api.deezer.com') return new Response(null, { status: 400 });
     if (parsed.hostname === 'musicbrainz.org') return Response.json({ recordings: [{ id: 'wrong', title: 'Different title' }] });
     throw new Error('Unexpected provider: ' + parsed.hostname);
-  };
+  }
 }

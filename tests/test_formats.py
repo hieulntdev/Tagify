@@ -73,7 +73,7 @@ class FormatRegressionTests(unittest.TestCase):
         ], check=True, capture_output=True, text=True).stdout)
 
     def output_path(self, folder, source, name=None):
-        output = Path(folder) / "output"
+        output = Path(folder).resolve() / "output"
         output.mkdir(exist_ok=True)
         return output / (name or Path(source).name)
 
@@ -90,9 +90,16 @@ class FormatRegressionTests(unittest.TestCase):
             technical_keys = ("codec", "sampleRate", "bitDepth", "bitRate", "durationSeconds", "channels")
             before_technical = {key: original[key] for key in technical_keys}
 
-            write_metadata(str(source), str(output), {
-                "title": "Synthetic fixture", "artist": ["Test Artist"], "date": "2026-10-11"
-            })
+            import worker
+            with mock.patch.multiple(worker, DB_PATH=str(Path(folder) / "profile" / "library.sqlite3"), db=None):
+                try:
+                    worker_save({
+                        "path": str(source), "outputPath": str(output), "outputFolder": str(output.parent),
+                        "signature": formats.file_signature(str(source)),
+                        "patch": {"title": "Synthetic fixture", "artist": ["Test Artist"], "date": "2026-10-11"},
+                    })
+                finally:
+                    worker.cleanup()
 
             after = read_metadata(str(output))
             self.assertEqual(after["metadata"]["title"], "Synthetic fixture")
@@ -114,6 +121,67 @@ class FormatRegressionTests(unittest.TestCase):
         for extension, codec, family, extra in cases:
             with self.subTest(extension=extension, codec=codec):
                 self.assert_patch_preserves_audio(extension, codec, family, extra)
+
+    def test_vorbis_number_pairs(self):
+        for ext, codec, extra in (("flac", "flac", []), ("ogg", "vorbis", ["-strict", "experimental", "-ac", "2"]),
+                                  ("opus", "libopus", [])):
+            with self.subTest(format=ext), tempfile.TemporaryDirectory() as folder:
+                source = Path(folder) / "source" / f"test.{ext}"
+                source.parent.mkdir()
+                self.generate(source, codec, extra)
+                for layout in ("combined", "separate", "conflicting", "missing"):
+                    audio = formats.mutagen.File(source)
+                    audio["artist"] = ["Hà", "Thúy"]
+                    audio["custom"] = ["một", "hai"]
+                    for prefix, number, total in (("track", "3", "12"), ("disc", "1", "2")):
+                        formats.set_or_delete(audio.tags, prefix + "number", "" if layout == "missing" else
+                                              number if layout == "separate" else f"{number}/{total}")
+                        formats.set_or_delete(audio.tags, prefix + "total", "9" if layout == "conflicting"
+                                              else total if layout == "separate" else "")
+                    audio.save()
+                    original = read_metadata(str(source))
+                    digest = full_digest(source)
+                    encoded = audio_payload_digest(str(source), original["format"])
+                    for field, value in (("trackNumber", "4"), ("trackTotal", "15"), ("discNumber", "2"),
+                                         ("discTotal", "3"), ("trackNumber", ""), ("trackTotal", ""),
+                                         ("discNumber", ""), ("discTotal", "")):
+                        with self.subTest(layout=layout, field=field, value=value):
+                            output = self.output_path(folder, source, f"{layout}-{field}-{value}.{ext}")
+                            result = write_metadata(str(source), str(output), {field: value})
+                            expected = {**original["metadata"], field: value}
+                            self.assertEqual(result["metadata"], expected)
+                            tags = formats.mutagen.File(output).tags
+                            self.assertEqual(tags["custom"], ["một", "hai"])
+                            self.assertEqual(tags["artist"], ["Hà", "Thúy"])
+                            for prefix in ("track", "disc"):
+                                number, total = formats.split_pair(tags.get(prefix + "number"))
+                                self.assertEqual(number, expected[prefix + "Number"])
+                                self.assertEqual(formats.scalar(tags.get(prefix + "total")) or total,
+                                                 expected[prefix + "Total"])
+                            self.assertEqual(full_digest(source), digest)
+                            self.assertEqual(audio_payload_digest(str(output), original["format"]), encoded)
+
+    def test_vorbis_total_edit_retains_all_number_values(self):
+        with tempfile.TemporaryDirectory() as folder:
+            source = Path(folder) / "source" / "fixture.flac"
+            source.parent.mkdir()
+            self.generate(source, "flac")
+            for number in ("3", "3/12"):
+                tags = FLAC(source)
+                tags["tracknumber"] = [number, "4"]
+                tags["tracktotal"] = ["12"]
+                tags["discnumber"] = ["1", "2"]
+                tags["disctotal"] = ["2"]
+                tags.save()
+                digest = full_digest(source)
+                output = self.output_path(folder, source, f"result-{number.replace('/', '-')}.flac")
+                write_metadata(str(source), str(output), {"trackTotal": "15", "discTotal": "3"})
+                saved = FLAC(output)
+                self.assertEqual(saved["tracknumber"], ["3/15" if "/" in number else "3", "4"])
+                self.assertEqual(saved["discnumber"], ["1", "2"])
+                self.assertEqual(saved["tracktotal"], ["15"])
+                self.assertEqual(saved["disctotal"], ["3"])
+                self.assertEqual(full_digest(source), digest)
 
     def test_every_canonical_field_and_repeated_saves_preserve_flac_frames(self):
         values = {
@@ -364,6 +432,128 @@ class FormatRegressionTests(unittest.TestCase):
             self.assertEqual(thumbnail.size, (64, 32))
         self.assertIsNone(formats.thumbnail_data_url(b"\x89PNG\r\n\x1a\ninvalid"))
 
+    def test_artwork_validation_at_stage_and_save(self):
+        with tempfile.TemporaryDirectory() as folder:
+            source = Path(folder) / "source" / "a.flac"
+            source.parent.mkdir()
+            self.generate(source, "flac")
+            output = self.output_path(folder, source)
+            image = Path(folder) / "cover.jpg"
+            Image.new("RGB", (128, 80)).save(image)
+            jpeg = image.read_bytes()
+            self.assertEqual(formats.staged_artwork(str(image))["mime"], "image/jpeg")
+            self.assertEqual(formats.staged_artwork(str(image))["dimensions"], [128, 80])
+            png = image.with_suffix(".png")
+            png.write_bytes(PNG_1X1)
+            self.assertTrue(formats.staged_artwork(str(png))["thumbnailDataUrl"].startswith("data:image/png"))
+            huge = io.BytesIO()
+            Image.new("1", (8001, 8000)).save(huge, format="PNG")
+            for path, data in ((image, jpeg[:-2]), (image, b"\xff\xd8\xffbroken"), (image, PNG_1X1),
+                               (png, PNG_1X1[:-1]), (png, b"\x89PNG\r\n\x1a\ninvalid"), (png, jpeg),
+                               (png, huge.getvalue()), (png, base64.b64decode(
+                                   "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/lTcAAAAASUVORK5CYII="))):
+                path.write_bytes(data)
+                with self.assertRaises(MetadataError):
+                    formats.staged_artwork(str(path))
+                with self.assertRaises(MetadataError):
+                    write_metadata(str(source), str(output), {}, {"mode": "replace", "path": str(path)})
+                self.assertFalse(output.exists())
+            with png.open("wb") as stream:
+                stream.truncate(15 * 1024 * 1024 + 1)
+            with self.assertRaisesRegex(MetadataError, "15 MB"):
+                formats.staged_artwork(str(png))
+            with self.assertRaisesRegex(MetadataError, "15 MB"):
+                write_metadata(str(source), str(output), {}, {"mode": "replace", "path": str(png)})
+            self.assertEqual(list(output.parent.iterdir()), [])
+
+    def test_artwork_snapshot_rejects_swap_and_verifies_written_bytes(self):
+        with tempfile.TemporaryDirectory() as folder:
+            source = Path(folder) / "source" / "a.flac"
+            source.parent.mkdir()
+            self.generate(source, "flac")
+            output = self.output_path(folder, source)
+            image = Path(folder) / "cover.png"
+            image.write_bytes(PNG_1X1)
+            staged = formats.staged_artwork(str(image))
+            operation = {"mode": "replace", "path": str(image), "imageHash": staged["imageHash"]}
+            Image.new("RGB", (2, 2)).save(image)
+            with self.assertRaises(MetadataError) as error:
+                write_metadata(str(source), str(output), {}, operation)
+            self.assertEqual(error.exception.code, "ARTWORK_CHANGED")
+            self.assertFalse(output.exists())
+            image.write_bytes(PNG_1X1)
+            read = formats.read_image
+
+            def swap_after_read(*args):
+                snapshot = read(*args)
+                Image.new("RGB", (2, 2)).save(image)
+                return snapshot
+
+            with mock.patch.object(formats, "read_image", side_effect=swap_after_read) as reader:
+                result = write_metadata(str(source), str(output), {}, operation)
+            self.assertEqual(reader.call_count, 1)
+            self.assertEqual(result["artwork"][0]["imageHash"], staged["imageHash"])
+            self.assertEqual(FLAC(output).pictures[0].data, PNG_1X1)
+
+    def test_replace_preserves_supplementary_artwork(self):
+        cases = [("flac", "flac", []), ("ogg", "vorbis", ["-strict", "experimental", "-ac", "2"]),
+                 ("opus", "libopus", []), ("mp3", "libmp3lame", []), ("aiff", "pcm_s16be", []),
+                 ("m4a", "alac", [])]
+        for ext, codec, extra in cases:
+            with self.subTest(ext=ext), tempfile.TemporaryDirectory() as folder:
+                source = Path(folder) / "source" / f"a.{ext}"
+                source.parent.mkdir()
+                self.generate(source, codec, extra)
+                cover = Path(folder) / "new.png"
+                Image.new("RGB", (8, 8), "red").save(cover)
+                operation = {"mode": "replace", "path": str(cover)}
+                for front_count in (0, 1, 2):
+                    audio = formats.mutagen.File(source)
+                    if audio.tags is None:
+                        audio.add_tags()
+                    pictures = []
+                    for index, kind in enumerate([3] * front_count + [4, 5, 8]):
+                        pic = Picture()
+                        pic.type = kind
+                        pic.mime = "image/png"
+                        pic.desc = "Front cover" if kind == 4 else f"Ảnh {index}"
+                        pic.data = PNG_1X1
+                        pictures.append(pic)
+                    if ext == "flac":
+                        audio.clear_pictures()
+                        for pic in pictures:
+                            audio.add_picture(pic)
+                    elif ext in ("ogg", "opus"):
+                        audio["metadata_block_picture"] = [base64.b64encode(pic.write()).decode() for pic in pictures]
+                    elif ext == "m4a":
+                        audio["covr"] = [formats.MP4Cover(pic.data, imageformat=formats.MP4Cover.FORMAT_PNG)
+                                         for pic in pictures]
+                    else:
+                        audio.tags.delall("APIC")
+                        for pic in pictures:
+                            audio.tags.add(formats.APIC(type=pic.type, mime=pic.mime, desc=pic.desc, data=pic.data))
+                    audio.save()
+                    digest = full_digest(source)
+                    original = read_metadata(str(source))
+                    dest = self.output_path(folder, source, f"{front_count}.{ext}")
+                    if ext == "m4a" or front_count > 1:
+                        with self.assertRaises(MetadataError) as error:
+                            write_metadata(str(source), str(dest), {}, operation)
+                        self.assertEqual(error.exception.code, "AMBIGUOUS_ARTWORK")
+                        self.assertFalse(dest.exists())
+                    else:
+                        result = write_metadata(str(source), str(dest), {}, operation)
+                        self.assertEqual(result["artwork"][0]["imageHash"], full_digest(cover))
+                        self.assertEqual(result["artwork"][1:], [pic for pic in original["artwork"] if pic["type"] != 3])
+                        self.assertEqual(audio_payload_digest(str(source), original["format"]),
+                                         audio_payload_digest(str(dest), original["format"]))
+                    kept = self.output_path(folder, source, f"keep{front_count}.{ext}")
+                    self.assertEqual(write_metadata(str(source), str(kept), {"title": "Keep"})["artwork"],
+                                     original["artwork"])
+                    removed = self.output_path(folder, source, f"remove{front_count}.{ext}")
+                    self.assertEqual(write_metadata(str(source), str(removed), {}, {"mode": "remove"})["artwork"], [])
+                    self.assertEqual(full_digest(source), digest)
+
     def test_artwork_replace_and_remove_preserve_every_writable_family(self):
         with tempfile.TemporaryDirectory() as folder:
             artwork = Path(folder) / "cover.png"
@@ -394,6 +584,122 @@ class FormatRegressionTests(unittest.TestCase):
                     self.assertIsNone(formats.artwork_thumbnail(str(removed_path), scanned["imageHash"]))
                     self.assertEqual(audio_payload_digest(str(removed_path), family), before)
 
+    def test_rename_rollback_preserves_replaced_destination(self):
+        from worker import rename_apply
+        with tempfile.TemporaryDirectory() as folder:
+            source = Path(folder) / "source" / "a.flac"
+            source.parent.mkdir()
+            self.generate(source, "flac")
+            digest = full_digest(source)
+            first = self.output_path(folder, source, "first.flac").resolve()
+            second = first.with_name("second.flac")
+            items = [{"from": str(source), "to": str(path), "outputFolder": str(first.parent),
+                      "signature": formats.file_signature(str(source))} for path in (first, second)]
+            link = os.link
+
+            def interfere(temp, dest, **kwargs):
+                if dest == str(second):
+                    first.unlink()
+                    first.write_bytes(b"another writer")
+                    raise PermissionError("denied")
+                link(temp, dest, **kwargs)
+
+            with mock.patch.object(os, "link", side_effect=interfere), self.assertRaises(MetadataError) as error:
+                rename_apply({"items": items})
+            self.assertEqual(error.exception.code, "PARTIAL_PUBLISH")
+            self.assertEqual(error.exception.details["targets"][0]["state"], "replaced")
+            self.assertEqual(first.read_bytes(), b"another writer")
+            self.assertFalse(second.exists())
+            self.assertEqual(list(first.parent.iterdir()), [first])
+            self.assertEqual(full_digest(source), digest)
+
+    def test_publish_faults_report_each_destination(self):
+        with tempfile.TemporaryDirectory() as folder:
+            source = Path(folder) / "source" / "a.flac"
+            source.parent.mkdir()
+            self.generate(source, "flac")
+            source_hash = full_digest(source)
+            output = self.output_path(folder, source).resolve()
+            lrc = output.with_suffix(".lrc")
+            link, unlink = os.link, os.unlink
+            for fault in ("space", "permission", "collision", "rollback", "replaced", "cleanup"):
+                with self.subTest(fault=fault):
+                    def publish(temp, dest):
+                        if fault == "space":
+                            raise OSError(errno.ENOSPC, "disk full")
+                        if dest == str(lrc) and fault != "cleanup":
+                            if fault == "collision":
+                                lrc.write_bytes(b"other lyrics")
+                                raise FileExistsError()
+                            if fault == "replaced":
+                                unlink(output)
+                                output.write_bytes(b"other audio")
+                            raise PermissionError("LRC denied")
+                        link(temp, dest)
+
+                    def remove(path):
+                        if fault == "rollback" and path == str(output):
+                            raise PermissionError("rollback denied")
+                        if fault == "cleanup" and ".metadata-" in str(path):
+                            raise PermissionError("temp denied")
+                        unlink(path)
+
+                    with mock.patch.object(os, "link", side_effect=publish), mock.patch.object(os, "unlink", side_effect=remove):
+                        args = (str(source), str(output), {"syncedLyrics": "[00:00] test"})
+                        if fault == "cleanup":
+                            result = write_metadata(*args, export_lrc_sidecar=True)
+                            self.assertEqual(result["publication"]["state"], "published")
+                            self.assertTrue(result["publication"]["warnings"])
+                            self.assertTrue(lrc.exists())
+                        else:
+                            with self.assertRaises(MetadataError) as error:
+                                write_metadata(*args, export_lrc_sidecar=True)
+                            details = error.exception.details
+                            self.assertEqual(len(details["targets"]), 2)
+                            self.assertEqual(details["targets"][0]["state"], {
+                                "space": "not_published", "permission": "rolled_back", "collision": "rolled_back",
+                                "rollback": "rollback_failed", "replaced": "replaced"}[fault])
+                            self.assertEqual(output.exists(), fault in {"rollback", "replaced"})
+                            self.assertEqual(lrc.exists(), fault == "collision")
+                            if fault == "collision":
+                                self.assertEqual(lrc.read_bytes(), b"other lyrics")
+                            if fault == "replaced":
+                                self.assertEqual(output.read_bytes(), b"other audio")
+                    self.assertEqual(full_digest(source), source_hash)
+                    if output.exists() and fault != "replaced":
+                        self.assertEqual(audio_payload_digest(str(output), "FLAC"), audio_payload_digest(str(source), "FLAC"))
+                    for path in output.parent.iterdir():
+                        path.unlink()
+
+    @unittest.skipUnless(os.name == "posix", "SIGKILL requires POSIX")
+    def test_kill_between_links_and_restart(self):
+        with tempfile.TemporaryDirectory() as folder:
+            source = Path(folder) / "source" / "a.flac"
+            source.parent.mkdir()
+            self.generate(source, "flac")
+            output = self.output_path(folder, source)
+            digest = full_digest(source)
+            script = """
+import os, signal, sys
+from metadata.formats import write_metadata
+link = os.link
+def interrupt(temp, target):
+    link(temp, target)
+    os.kill(os.getpid(), signal.SIGKILL)
+os.link = interrupt
+write_metadata(sys.argv[1], sys.argv[2], {"syncedLyrics": "[00:00] test"}, export_lrc_sidecar=True)
+"""
+            child = subprocess.run([sys.executable, "-c", script, str(source), str(output)], cwd=ROOT / "backend")
+            self.assertEqual(child.returncode, -9)
+            self.assertTrue(output.exists())
+            self.assertFalse(output.with_suffix(".lrc").exists())
+            self.assertEqual(full_digest(source), digest)
+            self.assertEqual(audio_payload_digest(str(source), "FLAC"), audio_payload_digest(str(output), "FLAC"))
+            with self.assertRaises(MetadataError) as error:
+                write_metadata(str(source), str(output), {"title": "retry"})
+            self.assertEqual(error.exception.code, "OUTPUT_EXISTS")
+            self.assertTrue(list(output.parent.glob(".lyrics-*")))
+
     def test_failures_leave_source_and_output_untouched_and_clean_temporary_files(self):
         with tempfile.TemporaryDirectory() as folder:
             source = Path(folder) / "source" / "source.flac"; source.parent.mkdir()
@@ -405,7 +711,7 @@ class FormatRegressionTests(unittest.TestCase):
                 with self.assertRaisesRegex(MetadataError, "injected interruption"):
                     write_metadata(str(source), str(output), {"title": "must not commit"})
             self.assertFalse(output.exists())
-            self.assertFalse(list(output.parent.glob(".*.metadata-*")))
+            self.assertFalse(list(output.parent.glob(".metadata-*")))
             self.assertEqual(full_digest(source), source_hash)
 
             with mock.patch.object(formats, "assert_integrity", side_effect=IntegrityError("injected mismatch")):

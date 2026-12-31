@@ -2,6 +2,8 @@
 
 const { EventEmitter } = require('node:events');
 const crypto = require('node:crypto');
+const { basename, win32 } = require('node:path');
+const { publicError } = require('../../shared/schemas');
 
 class JobManager extends EventEmitter {
   constructor() {
@@ -46,7 +48,7 @@ class JobManager extends EventEmitter {
         if (index >= items.length) return;
         const item = items[index];
         const key = this.itemKey(item, index);
-        const currentFile = item.path || item.absolutePath || item.fileId || String(key);
+        const currentFile = basename(win32.basename(item.path || item.absolutePath || item.fileId || String(key)));
         job.currentFile = currentFile;
         job.itemStatuses[key] = job._inProgressStatus;
         this.emitUpdate(job);
@@ -68,7 +70,7 @@ class JobManager extends EventEmitter {
               : 'failed';
             job[bucket] += 1;
             job.itemStatuses[key] = bucket;
-            itemError = { path: currentFile, code: error?.code || 'INTERNAL_ERROR', message: error?.message || 'Unexpected job error.' };
+            itemError = { path: currentFile, ...publicError(error) };
             job.errors.push(itemError);
           }
         }
@@ -90,6 +92,9 @@ class JobManager extends EventEmitter {
     job.finishedAt = Date.now();
     this.emitUpdate(job);
     this.emit('complete', this.public(job));
+    // Published snapshots own their results. History only needs the job
+    // counters, item statuses and errors once processing has finished.
+    job.results = {};
   }
 
   cancel(id) {

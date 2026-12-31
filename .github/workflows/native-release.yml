@@ -1,0 +1,57 @@
+name: Prepare native desktop candidate
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  wave-1:
+    if: >-
+      github.repository == 'hieulntdev/Tagify' &&
+      github.ref == 'refs/heads/main' &&
+      vars.TAGIFY_SOURCE_APPROVED_SHA == github.sha &&
+      vars.TAGIFY_WAVE1_BUILD_SHA == github.sha
+    environment: tagify-wave-1
+    runs-on: [self-hosted, macOS, ARM64, tagify-release]
+    env:
+      MUSIC_METADATA_BUILD_CATEGORY: release
+      CARGO_TARGET_DIR: ${{ github.workspace }}/build/release/.staging/${{ github.run_id }}-${{ github.run_attempt }}/macos/arm64
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+      - name: Verify the native host and locked inputs
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$(uname -m)" = arm64
+          diskutil info -plist "$PWD" | plutil -extract FilesystemType raw -o - - | grep -qx apfs
+          test ! -e "$CARGO_TARGET_DIR"
+          : "${APPLE_SIGNING_IDENTITY:?Missing signing identity}"
+          test "$APPLE_SIGNING_IDENTITY" != -
+          [[ "$MUSIC_METADATA_NODE_ARCHIVE" = /* && "$MUSIC_METADATA_CPYTHON_ARCHIVE" = /* ]]
+          node <<'JS'
+          const { verifyInputs, verifyDigest } = require('./scripts/verify-build-inputs');
+          const target = 'aarch64-apple-darwin';
+          const lock = require('./scripts/build-inputs.lock.json')[target];
+          verifyInputs(process.cwd(), lock, target, process.execPath);
+          verifyDigest(process.env.MUSIC_METADATA_CPYTHON_ARCHIVE, lock.python.archiveSha256, 'CPython');
+          JS
+      - name: Build and verify the signed app and DMG
+        shell: bash
+        run: |
+          set -euo pipefail
+          npm ci
+          npm run build -- --bundles app,dmg --config src-tauri/tauri.macos.release.conf.json -- --locked
+          version=$(node -p 'require("./package.json").version')
+          bundle="$CARGO_TARGET_DIR/release/bundle"
+          candidate="$CARGO_TARGET_DIR/verified"
+          mkdir "$candidate"
+          ditto "$bundle/macos/Tagify.app" "$candidate/Tagify.app"
+          cp "$bundle/dmg/Tagify_${version}_aarch64.dmg" "$candidate/"
+          cp .desktop-build/artifact-aarch64-apple-darwin.json "$candidate/provenance.json"
+          node scripts/verify-artifact.js "$candidate"
+          (cd "$candidate" && shasum -a 256 "Tagify_${version}_aarch64.dmg" provenance.json)

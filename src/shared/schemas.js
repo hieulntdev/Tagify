@@ -72,10 +72,10 @@ function metadataPatch(value) {
   const patch = {};
   for (const [field, raw] of Object.entries(value)) {
     if (!WRITABLE_FIELDS.includes(field)) {
-      throw new AppError('UNSUPPORTED_FIELD', `Unsupported metadata field: ${field}`);
+      throw new AppError('UNSUPPORTED_FIELD', 'Unsupported metadata field.');
     }
     if (raw === null) {
-      patch[field] = null;
+      patch[field] = ['artist', 'albumArtist', 'genre', 'composer'].includes(field) ? [] : '';
     } else if (['artist', 'albumArtist', 'genre', 'composer'].includes(field)) {
       patch[field] = Array.isArray(raw)
         ? raw.map((item) => string(item, field, { max: 1000 })).filter(Boolean)
@@ -91,7 +91,7 @@ function batchOperations(value) {
   object(value, 'operations');
   const result = {};
   for (const [field, input] of Object.entries(value)) {
-    if (!WRITABLE_FIELDS.includes(field)) throw new AppError('UNSUPPORTED_FIELD', `Unsupported metadata field: ${field}`);
+    if (!WRITABLE_FIELDS.includes(field)) throw new AppError('UNSUPPORTED_FIELD', 'Unsupported metadata field.');
     object(input, `operations.${field}`);
     if (!BATCH_OPERATIONS.includes(input.operation)) throw new AppError('INVALID_REQUEST', `Invalid operation for ${field}.`);
     result[field] = {
@@ -102,12 +102,46 @@ function batchOperations(value) {
   return result;
 }
 
-function publicError(error) {
-  return {
-    code: error?.code || 'INTERNAL_ERROR',
-    message: error?.message || 'An unexpected error occurred.',
-    details: error?.details
-  };
+const codePattern = /^[A-Z][A-Z0-9_]{1,63}$/u;
+const outputStates = new Set([
+  'unknown', 'partial', 'published', 'rolled_back', 'not_published', 'replaced',
+  'rollback_failed', 'missing', 'existing', 'present', 'not_observed'
+]);
+
+function safeErrorCode(code, fallback = 'INTERNAL_ERROR') {
+  return typeof code === 'string' && codePattern.test(code) ? code : fallback;
 }
 
-module.exports = { AppError, object, string, stringArray, fileIds, autoMatchFileIds, batchPreviewItems, metadataPatch, batchOperations, publicError };
+function safeDiagnosticText(value, fallback) {
+  if (typeof value !== 'string' || !value || value.length > 500 ||
+      /[\x00-\x1f\x7f]|https?:|file:|(?:^|[\s'"])[/\\]|[a-z]:[\\/]|(?:authorization|token|api[_ -]?key|credential|password)\s*[:=]/iu.test(value)) return fallback;
+  return value;
+}
+
+function publicError(error, fallbackCode = 'INTERNAL_ERROR') {
+  const code = safeErrorCode(error?.code, fallbackCode);
+  const fallback = code === 'INTERNAL_ERROR' ? 'An unexpected error occurred.' : 'The operation could not be completed.';
+  const state = error?.details?.state;
+  const details = outputStates.has(state) ? { state } : undefined;
+  const outcomes = error instanceof AppError && error.details?.credentialOutcomes;
+  if (outcomes) {
+    const credentialOutcomes = {};
+    for (const key of ['acoustIdApiKey', 'discogsToken']) {
+      if (['saved', 'failed', 'unverified', 'not attempted'].includes(outcomes[key])) {
+        credentialOutcomes[key] = outcomes[key];
+      }
+    }
+    return { code, message: safeDiagnosticText(error.message, fallback), details: { credentialOutcomes } };
+  }
+  if (details && Array.isArray(error.details.targets)) {
+    details.targets = error.details.targets.filter((target) => outputStates.has(target?.state))
+      .map((target) => ({ state: target.state }));
+  }
+  if (Number.isInteger(error?.details?.status) && error.details.status >= 100 && error.details.status <= 599) {
+    return { code, message: error instanceof AppError ? safeDiagnosticText(error.message, fallback) : fallback,
+      details: { status: error.details.status } };
+  }
+  return { code, message: error instanceof AppError ? safeDiagnosticText(error.message, fallback) : fallback, details };
+}
+
+module.exports = { AppError, object, string, stringArray, fileIds, autoMatchFileIds, batchPreviewItems, metadataPatch, batchOperations, publicError, safeErrorCode, safeDiagnosticText };

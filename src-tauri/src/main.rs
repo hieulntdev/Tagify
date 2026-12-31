@@ -1,7 +1,9 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod backend;
+mod credentials;
 mod geometry;
+mod profile;
 #[cfg(all(debug_assertions, feature = "layout-smoke"))]
 mod layout_smoke;
 
@@ -9,8 +11,7 @@ use backend::Backend;
 use serde_json::{json, Value};
 use tauri_plugin_opener::OpenerExt;
 use std::{
-    fs,
-    path::PathBuf,
+    path::{Component, Path, PathBuf},
     sync::atomic::{AtomicBool, Ordering},
 };
 use tauri::{
@@ -111,7 +112,7 @@ fn music_events(state: State<'_, AppState>, events: Channel<Value>) {
 
 #[tauri::command]
 fn initial_column_widths(state: State<'_, AppState>) -> Option<Value> {
-    let bytes = fs::read(state.data_dir.join("import-column-widths.json")).ok()?;
+    let bytes = profile::read_private(&state.data_dir.join("import-column-widths.json")).ok()?;
     serde_json::from_slice(&bytes).ok()
 }
 
@@ -179,14 +180,42 @@ fn begin_shutdown(app: &tauri::AppHandle) {
     });
 }
 
+fn resolve_profile_path(path: &Path) -> std::io::Result<PathBuf> {
+    match path.canonicalize() {
+        Ok(path) => Ok(path),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            let (Some(parent), Some(name)) = (path.parent(), path.file_name()) else {
+                return Err(error);
+            };
+            Ok(resolve_profile_path(parent)?.join(name))
+        }
+        Err(error) => Err(error),
+    }
+}
+
 fn data_dir(app: &tauri::AppHandle, ephemeral: bool) -> Result<PathBuf, Box<dyn std::error::Error>> {
     if !ephemeral {
+        if std::env::var_os("MUSIC_METADATA_DATA_DIR").is_some()
+            || std::env::var_os("MUSIC_METADATA_CREDENTIAL_TEST_NAMESPACE").is_some()
+        {
+            return Err("A test profile requires MUSIC_METADATA_WEBVIEW_EPHEMERAL=1".into());
+        }
         return Ok(app.path().app_data_dir()?);
     }
     if let Some(overridden) = std::env::var_os("MUSIC_METADATA_DATA_DIR") {
         let path = PathBuf::from(overridden);
-        if !path.is_absolute() {
+        if !path.is_absolute() || path.components().any(|part| part == Component::ParentDir) {
             return Err("MUSIC_METADATA_DATA_DIR must be absolute".into());
+        }
+        let production = app.path().app_data_dir()?;
+        let legacy = production.with_file_name("com.musicmetadataeditor.tauri");
+        let folded = |path: &Path| PathBuf::from(path.to_string_lossy().to_lowercase());
+        let candidate = folded(&resolve_profile_path(&path)?);
+        for protected in [production, legacy] {
+            let protected = folded(&resolve_profile_path(&protected)?);
+            if candidate.starts_with(&protected) || protected.starts_with(&candidate) {
+                return Err("The ephemeral profile overlaps an application profile".into());
+            }
         }
         return Ok(path);
     }
@@ -194,6 +223,10 @@ fn data_dir(app: &tauri::AppHandle, ephemeral: bool) -> Result<PathBuf, Box<dyn 
 }
 
 fn main() {
+    // The bundle verifier checks this compiled-in digest against the input report.
+    if let Some(digest) = option_env!("TAGIFY_PROVENANCE_SHA256") {
+        std::hint::black_box(digest);
+    }
     let app = tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
@@ -209,7 +242,8 @@ fn main() {
             let ephemeral = std::env::var_os("MUSIC_METADATA_WEBVIEW_EPHEMERAL")
                 .is_some_and(|flag| flag == "1");
             let data_dir = data_dir(app.handle(), ephemeral)?;
-            let theme = fs::read(data_dir.join("settings.json"))
+            profile::private_directory(&data_dir)?;
+            let theme = profile::read_private(&data_dir.join("settings.json"))
                 .ok()
                 .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
                 .map(|settings| match settings["theme"].as_str() {
@@ -218,8 +252,9 @@ fn main() {
                     _ => Some(Theme::Dark),
                 })
                 .unwrap_or(Some(Theme::Dark));
-            let backend = Backend::launch(app.handle(), &data_dir)?;
+            let backend = Backend::launch(app.handle(), &data_dir, ephemeral)?;
             let webview_data = data_dir.join("webview");
+            profile::private_directory(&webview_data)?;
             app.manage(AppState {
                 backend,
                 geometry: geometry::WindowGeometry::default(),

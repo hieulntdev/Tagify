@@ -35,7 +35,23 @@ export const state = {
   hiddenRecordIds: new Set()
 };
 
-export function getRecord(fileId) { return state.records.find((record) => record.fileId === fileId); }
+const recordIndexes = new WeakMap();
+
+export function getRecord(fileId) {
+  const { records } = state;
+  let positions = recordIndexes.get(records);
+  if (!positions || positions.size !== records.length) {
+    positions = new Map(records.map((record, index) => [record.fileId, index]));
+    recordIndexes.set(records, positions);
+  }
+  const record = records[positions.get(fileId)];
+  if (record?.fileId === fileId) return record;
+  // The library can also be edited in place.
+  const index = records.findIndex((item) => item.fileId === fileId);
+  if (index < 0) return undefined;
+  positions.set(fileId, index);
+  return records[index];
+}
 
 export function metadataFor(fileId, record = getRecord(fileId)) {
   return { ...(record?.metadata || {}), ...(state.drafts.get(fileId) || {}) };
@@ -52,7 +68,8 @@ export function hasArtworkChange(fileId, record) {
   const artwork = (record ?? getRecord(fileId))?.artwork || [];
   if (artworkOperation.mode === 'remove') return artwork.length > 0;
   if (artworkOperation.mode === 'replace' && artworkOperation.imageHash) {
-    return artwork.length !== 1 || artwork[0]?.imageHash !== artworkOperation.imageHash;
+    const covers = artwork.filter((item) => item.type === 3 || (artwork.length === 1 && item.type == null));
+    return covers.length !== 1 || covers[0].imageHash !== artworkOperation.imageHash;
   }
   return true;
 }
@@ -148,9 +165,31 @@ export function matchesCurrentStatus(record) {
   return recordMatchesStatusFilter(record, state.statusFilter, isDirty(record.fileId, record), state.allTracksMode);
 }
 
+let orderKeys = [];
+let defaultOrder = [];
+
+function recordsInDefaultOrder() {
+  const { records } = state;
+  // Compare only the inputs to compareDefault. Status updates can replace a
+  // record without changing its position. Always return the current objects.
+  if (records.length !== orderKeys.length || !records.every((record, index) => {
+    const key = orderKeys[index];
+    return key.metadata.title === record.metadata?.title && key.durationSeconds === record.durationSeconds
+      && key.absolutePath === record.absolutePath;
+  })) {
+    orderKeys = records.map((record, index) => ({
+      index, metadata: { title: record.metadata?.title },
+      durationSeconds: record.durationSeconds, absolutePath: record.absolutePath
+    }));
+    defaultOrder = sortRecords(orderKeys, DEFAULT_SORT, (key) => key.metadata);
+  }
+  return defaultOrder.map(({ index }) => records[index]);
+}
+
 export function filteredRecords() {
   const queries = [state.search, state.listFilter].map((value) => value.trim().toLocaleLowerCase()).filter(Boolean);
-  const records = state.records.filter((record) => {
+  // Draft titles must not move checked tracks between pages during Auto Apply.
+  return recordsInDefaultOrder().filter((record) => {
     if (!matchesCurrentStatus(record)) return false;
     if (!queries.length) return true;
     const metadata = metadataFor(record.fileId, record);
@@ -158,8 +197,6 @@ export function filteredRecords() {
       .map((value) => String(value ?? '').toLocaleLowerCase());
     return queries.every((query) => values.some((value) => value.includes(query)));
   });
-  // Draft titles must not move checked tracks between pages during Auto Apply.
-  return sortRecords(records, DEFAULT_SORT, (record) => record.metadata);
 }
 
 export function paginationFor(records = filteredRecords()) {

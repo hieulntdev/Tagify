@@ -6,7 +6,7 @@ description = "Local-first music metadata editor"
 repository = "https://github.com/hieulntdev/Tagify"
 license-file = "../LICENSE"
 edition = "2021"
-rust-version = "1.88"
+rust-version = "1.94"
 
 [features]
 layout-smoke = []

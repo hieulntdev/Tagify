@@ -355,7 +355,10 @@
         <p id="aboutLicense"></p>
         <p id="aboutCopyright"></p>
         <p id="aboutRelease" hidden></p>
-        <button class="button secondary" type="button" id="openRepository">Open GitHub Repository</button>
+        <div class="action-row">
+          <button class="button secondary" type="button" id="thirdPartyLicenses">Third-party Licenses</button>
+          <button class="button secondary" type="button" id="openRepository">Open GitHub Repository</button>
+        </div>
       </div>
       <div class="modal-actions">
         <button class="button secondary" type="button" id="whatsNew">What’s New</button>
@@ -436,7 +439,7 @@
             <label>AcoustID API key<input id="acoustIdKey" type="password" autocomplete="off" aria-describedby="providerCredentialsNote" placeholder="Unchanged when blank"></label>
             <label>Discogs personal access token<input id="discogsToken" type="password" autocomplete="off" aria-describedby="providerCredentialsNote" placeholder="Unchanged when blank"></label>
           </div>
-          <p class="supporting-note" id="providerCredentialsNote">Credentials are optional, stored only in local app settings, and never included in logs.</p>
+          <p class="supporting-note" id="providerCredentialsNote">Credentials are optional and saved in the system credential store.</p>
           <label>fpcalc executable path<input id="fpcalcPath" type="text" autocomplete="off" aria-describedby="fpcalcNote" placeholder="Auto-detect from PATH and common locations"></label>
           <p class="supporting-note" id="fpcalcNote">Optional. On macOS, install Chromaprint with <code>brew install chromaprint</code>, or enter the full fpcalc path here.</p>
         </section>
