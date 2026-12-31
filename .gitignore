@@ -30,12 +30,38 @@ __pycache__/
 .env
 .env.*
 !.env.example
+*.local
+*.jks
+*.keystore
+*.mobileprovision
+*.provisionprofile
+*.cer
+*.crt
+*.der
+*.snk
+*.kdbx
+credentials.json
+secrets.json
+service-account*.json
+.npmrc
+.pypirc
+/.secrets/
+/signing/
 *.pem
 *.key
 *.p12
 *.pfx
 
 # User-selected application output must never become source.
+*.db
+*.db-*
+*.sqlite
+*.sqlite-*
+*.sqlite3
+*.sqlite3-*
+/profiles/
+/runtime/
+/settings.json
 /output/
 /outputs/
 /downloads/
@@ -57,9 +83,30 @@ __pycache__/
 /reports/
 /screenshots/
 
+# Local normalization records and temporary verification material
+/archive/
+/wave1-review/
+/audit/
+/evidence/
+/test-evidence/
+/test-fixtures/
+/internal/
+/*_AUDIT.md
+/*_REPORT.md
+/*_ROADMAP.md
+/CORRESPONDING_SOURCE_DISTRIBUTION_PLAN.md
+/THIRD_PARTY_LICENSES_DRAFT.md
+/*_DECISION_REGISTER.md
+/*_TECHNICAL_CLOSURE.md
+
 # Generated desktop files
 /build/test/
 /build/release/
+/build/
+/target/
+/tmp/
+/temp/
+/wheelhouse/
 /dist/
 /.desktop-build/
 /src-tauri/binaries/

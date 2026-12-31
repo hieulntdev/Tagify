@@ -168,6 +168,8 @@ For a packaged macOS app, set `MUSIC_METADATA_BUNDLE_DIR` to the absolute `Tagif
 
 ## Source checkout
 
+Keep internal reports and temporary test evidence in the ignored `archive/tagify-normalization/` directory. Retain the regression fixtures, `THIRD_PARTY_LICENSES/` and `THIRD_PARTY_COMPONENTS.json` with the source. The local archive index records the original paths and checksums.
+
 Keep source, `tests/`, manifests, lockfiles, app icons, and build scripts in Git. `.gitignore` excludes installed dependencies, generated frontend files, native build output, test and release packages, and local profiles. `.desktop-build/` is the working directory for sidecar bundling. If a portable Python installation lives there, recreate `.venv` after cleaning that installation.
 
 ## License

@@ -305,6 +305,19 @@ Không commit:
 - Generated caches.
 - Temporary diagnostic files.
 
+### Hồ sơ nội bộ và công bố
+
+- Giữ test regression, fixture cần thiết, license bên thứ ba,
+  notice và SBOM trong source. Lưu audit, báo cáo nội bộ và
+  bằng chứng kiểm thử tạm trong archive/tagify-normalization/.
+- Đối chiếu SHA-256 trước và sau khi lưu. Giữ provenance,
+  checksum và đường dẫn của artifact lịch sử đang được tham chiếu.
+- Trước commit, kiểm tra danh sách staged và git diff --cached.
+  Loại dữ liệu riêng tư, hồ sơ nội bộ và output sinh tự động.
+- Chỉ push phạm vi đã được clearance và Owner duyệt. Tuân thủ
+  Source First. Chỉ công bố binary hoặc image khi đủ điều kiện
+  release cho target và Owner duyệt riêng hash bộ giao.
+
 Đảm bảo .gitignore loại trừ:
 
     /build/test/
