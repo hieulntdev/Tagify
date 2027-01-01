@@ -1,0 +1,32 @@
+name: Feature request
+description: Suggest an improvement to a Tagify workflow.
+body:
+  - type: markdown
+    attributes:
+      value: This issue is public. Use sample data and omit credentials, personal information, private paths and music files.
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem
+      description: What are you trying to do and where do you get stuck?
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed feature
+      description: Describe how the workflow would work.
+    validations:
+      required: true
+  - type: textarea
+    id: benefit
+    attributes:
+      label: Expected benefit
+      description: Who would benefit and how?
+    validations:
+      required: true
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives considered
+      description: What have you tried with the current tools?

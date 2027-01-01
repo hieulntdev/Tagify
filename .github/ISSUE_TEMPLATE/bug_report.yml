@@ -1,0 +1,64 @@
+name: Bug report
+description: Report unexpected behavior in Tagify.
+body:
+  - type: markdown
+    attributes:
+      value: |
+        This issue is public. Use synthetic examples. Remove credentials, personal information, paths and private library data. Do not attach private music or profiles.
+        For security issues, follow the [security policy](https://github.com/hieulntdev/Tagify/security/policy).
+  - type: input
+    id: version
+    attributes:
+      label: Tagify version
+      description: Copy the version from About.
+    validations:
+      required: true
+  - type: input
+    id: os
+    attributes:
+      label: Operating system and version
+    validations:
+      required: true
+  - type: input
+    id: architecture
+    attributes:
+      label: Architecture
+      placeholder: Apple Silicon ARM64 or Intel x64
+    validations:
+      required: true
+  - type: textarea
+    id: summary
+    attributes:
+      label: Issue description
+      description: Which action or feature is affected?
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      description: Include the format and relevant settings using sample data.
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected behavior
+    validations:
+      required: true
+  - type: textarea
+    id: actual
+    attributes:
+      label: Actual behavior
+    validations:
+      required: true
+  - type: textarea
+    id: diagnostics
+    attributes:
+      label: Relevant diagnostics
+      description: Share only the relevant error codes or a redacted excerpt from Diagnostics.
+  - type: textarea
+    id: context
+    attributes:
+      label: Additional information
+      description: Note how often the issue occurs and any workaround you tried.
