@@ -6,8 +6,55 @@ const { spawnSync, execFileSync } = require('node:child_process');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
-const { digest, verifyDigest, verifyRuntime, portablePython, buildPolicy, verifyInputs, verifyReport, verifyExecutable } = require('../../scripts/verify-build-inputs');
+const { digest, verifyDigest, verifyRuntime, portablePython, buildPolicy, verifyInputs, verifyReport,
+  verifyExecutable, verifyReleaseRuntime } = require('../../scripts/verify-build-inputs');
 const { checkPE, checkApplication } = require('../../scripts/windows-architecture');
+
+test('release evidence preserves Cargo build metadata and separates linker observations', t => {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'tagify-release-evidence-'));
+  t.after(() => fs.rmSync(directory, { recursive: true, force: true }));
+  const out = path.join(directory, 'build', 'toml', 'example', 'out');
+  fs.mkdirSync(out, { recursive: true });
+  const executable = path.join(directory, 'Tagify');
+  const map = path.join(directory, 'Tagify.map');
+  const ref = 'pkg:cargo/toml@1.2.3+spec-1.1.0';
+  fs.writeFileSync(executable, 'fixture');
+  fs.writeFileSync(map, '# Object files:\nmacos_quit.o\nTagify.toml-1234.toml.rcgu.o\n# Symbols:\n');
+  fs.writeFileSync(path.join(out, 'libtoml-1234.rlib'), 'library');
+  fs.writeFileSync(path.join(out, 'toml-1234.d'),
+    'toml: /index.crates.io-1234/toml-1.2.3+spec-1.1.0/src/lib.rs');
+  fs.writeFileSync(path.join(directory, 'release-inputs.json'), JSON.stringify({ run: 'run', cargo: [ref] }));
+  const env = { CARGO_TARGET_DIR: directory, TAGIFY_LINK_MAP: map, MUSIC_METADATA_BUILD_RUN: 'run' };
+  const { collect } = require('../../scripts/release-evidence');
+  collect({ directory, executable }, env);
+  const evidence = JSON.parse(fs.readFileSync(path.join(directory, 'link-evidence.json')));
+  assert.deepEqual(evidence.rlibs[ref], { sha256: digest(path.join(out, 'libtoml-1234.rlib')), inMap: true });
+  assert.throws(() => collect({ directory, executable }, { ...env, MUSIC_METADATA_BUILD_RUN: 'other' }), /Stale/);
+});
+
+test('release requires a reviewed OpenSSL patch level for the Node SEA runtime', () => {
+  for (const version of ['3.5.10', '3.5.9', '4.1.0', undefined]) {
+    assert.throws(() => verifyReleaseRuntime(version), /CVE-2026-120664/);
+  }
+  verifyReleaseRuntime('3.5.11');
+  verifyReleaseRuntime('3.5.12');
+});
+
+test('the Node backport requires the exact OpenSSL commit and patch bytes', () => {
+  const root = path.resolve(__dirname, '../..');
+  const node = {
+    version: 'v26.15.1',
+    patch: {
+      commit: '7b8b76968ed09e0d9b9e4a920f269c4b639953f9',
+      sha256: '2c2a48ed62307c0bddde95ee08f51b8becbd80cf54f42a602cc11a90a202bc7c'
+    }
+  };
+  verifyReleaseRuntime('3.5.10', node, root);
+  node.patch.sha256 = '0'.repeat(64);
+  assert.throws(() => verifyReleaseRuntime('3.5.10', node, root), /SHA-256 mismatch/);
+  node.patch.commit = 'unreviewed';
+  assert.throws(() => verifyReleaseRuntime('3.5.10', node, root), /CVE-2026-120664/);
+});
 
 test('Windows x64 rejects mismatched app and sidecar PE headers, including an ARM64 worker', t => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'tagify-pe-'));
@@ -91,6 +138,21 @@ test('packaging rejects local or stale provenance and inconsistent input manifes
   fs.writeFileSync(path.join(root, 'package.json'), '{}');
   assert.throws(() => verifyInputs(root, lock, target, process.execPath), /SHA-256 mismatch for package.json/);
   assert.throws(() => verifyInputs(root, { ...lock, rust: {} }, target, process.execPath), /Missing locked/);
+});
+
+test('serialized runtime provenance preserves the locked patch and rejects changed evidence', () => {
+  const target = 'aarch64-apple-darwin';
+  const lock = require('../../scripts/build-inputs.lock.json')[target];
+  const report = JSON.parse(JSON.stringify({
+    policy: 'verified', target, version: require('../../package.json').version,
+    node: { ...lock.node, upstream: lock.node },
+    python: { ...lock.python, upstream: lock.python },
+    buildNode: { version: 'invalid', arch: lock.node.arch }
+  }));
+  const root = path.resolve(__dirname, '../..');
+  assert.throws(() => verifyReport(root, target, report), /Unexpected version or architecture for build Node/);
+  report.node.upstream.patch.sha256 = '0'.repeat(64);
+  assert.throws(() => verifyReport(root, target, report), /Inconsistent upstream evidence for node/);
 });
 
 test('required build evidence rejects absent, inconsistent, and corrupted inputs', (t) => {

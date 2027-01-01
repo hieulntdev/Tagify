@@ -1,10 +1,10 @@
 [package]
 name = "tagify"
-version = "1.4.0"
+version = "1.5.0"
 authors = ["hieulntdev"]
 description = "Local-first music metadata editor"
 repository = "https://github.com/hieulntdev/Tagify"
-license-file = "../LICENSE"
+license = "GPL-3.0-or-later"
 edition = "2021"
 rust-version = "1.94"
 

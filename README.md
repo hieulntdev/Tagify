@@ -2,7 +2,7 @@
 
 A local-first Tauri v2 desktop utility for reviewing and editing audio metadata. It uses the system WebView, an HTML/CSS/JavaScript frontend, and a Python/Mutagen worker. MusicBrainz, iTunes, Deezer, optional Discogs, and AcoustID fingerprint results are suggestion sources only. Changes reach audio files only through the explicit Preview & Save flow.
 
-Tagify 1.4.0 is freeware with an internal Apple Silicon test build. Public distribution is on hold. [GitHub Releases](https://github.com/hieulntdev/Tagify/releases) is the only official distribution channel for Tagify Desktop. Distribution uses native installers without Docker, Docker Hub or other container registries.
+Tagify is a free community open source project. [GitHub Releases](https://github.com/hieulntdev/Tagify/releases) is the only official desktop distribution channel. See [contributing](CONTRIBUTING.md) and [security reporting](SECURITY.md).
 
 - `src/renderer` contains the UI and browser state.
 - `src/tauri/bridge.js` connects `window.musicApp` to Tauri commands and events.
@@ -10,6 +10,12 @@ Tagify 1.4.0 is freeware with an internal Apple Silicon test build. Public distr
 - `src/main` and `backend` build into the `music-backend` and `metadata-worker` sidecars. They run workflows and process metadata over JSON pipes.
 - `scripts/prepare-desktop.js` stages the frontend and builds both sidecars for the host architecture.
 - `src-tauri/icons` contains the Tagify app icon in PNG, ICNS, and ICO formats.
+
+## Tagify 1.5.0 for Apple Silicon
+
+The macOS ARM64 app uses ad-hoc signing. It has no Apple Developer ID signature or Apple notarization. Gatekeeper rejected the local assessment and may block the first launch after a GitHub download. Keep macOS security controls enabled.
+
+Live Auto Match with production providers is **NOT_TESTED**. Tests used mock responses and confirmed that the installed app skips searches for tracks with complete metadata. Live provider responses and rate limits remain unverified.
 
 ## Using Tagify
 
@@ -113,13 +119,11 @@ If your macOS Node distribution links Homebrew libraries, set `MUSIC_METADATA_SE
 
 Build on the target operating system and architecture so that Tagify and both sidecars use the same architecture.
 
-| Wave | Native target | Verification filesystem | Distribution installer | Status |
-| --- | --- | --- | --- | --- |
-| 1 | macOS arm64 (Apple Silicon) | APFS | DMG containing `Tagify.app` | ON_HOLD / BLOCKED |
-| 2 | Windows x64 | NTFS | NSIS `*-setup.exe` | BLOCKED |
-| 3 | macOS x64 (Intel) | APFS | DMG containing `Tagify.app` | DEFERRED |
-
-Each wave requires native evidence and separate approval. WiX MSI is deferred. Verification covers local APFS and NTFS as listed above. exFAT, FAT32, SMB, UNC, network drives and other storage configurations are outside the current support claims.
+| Native target | Verification filesystem | Installer | Status |
+| --- | --- | --- | --- |
+| macOS arm64 (Apple Silicon) | APFS | DMG containing `Tagify.app` | First target, pending license and runtime checks |
+| Windows x64 | NTFS | NSIS `*-setup.exe` | Deferred |
+| macOS x64 (Intel) | APFS | DMG containing `Tagify.app` | Deferred |
 
 The strict input lock and artifact verifier currently cover macOS ARM64. Both x64 targets need native inputs, a reviewed target lock and matching verification before release packaging. The commands below describe the intended bundles.
 
@@ -144,33 +148,57 @@ Tagify uses [Semantic Versioning 2.0.0](https://semver.org/spec/v2.0.0.html). Ke
 
 For a new release, compare all changes with the latest published release. Increment MAJOR for incompatible changes, MINOR for compatible features or substantial improvements, or PATCH for compatible fixes and maintenance. Use the highest applicable increment and reset the components to its right to zero. Keep the same target on retries. See [AGENTS.md](AGENTS.md) for the version checks and release workflow.
 
-### Release builds
+### Community release
 
-Use the macOS release configuration to enable Hardened Runtime and allow V8 JIT. Install a valid Developer ID Application identity in the keychain and set `APPLE_SIGNING_IDENTITY` to that identity. PyInstaller and Tauri use it to sign the worker and its embedded Python libraries with the same Team ID. With ad-hoc signing, Tauri can produce the bundles, but macOS blocks the worker from loading Python under Hardened Runtime. Configure notarization credentials for external distribution. On Windows, use the NSIS command above and configure Authenticode for external distribution. [Tauri macOS signing](https://v2.tauri.app/distribute/sign/macos/) · [Tauri Windows signing](https://v2.tauri.app/distribute/sign/windows/)
+1. **Open source preparation.** Confirm rights for the code, assets, dependencies and vendor sources. Review previous distributions and retain third-party terms. Check current runtime advisories and refresh the [input lock](scripts/build-inputs.lock.json) with verified inputs. See the [Node build instructions](#node-runtime) for the OpenSSL fix.
+2. **Build release.** Use the native Apple Silicon Mac with APFS, the locked archives and a fresh absolute `CARGO_TARGET_DIR` under `build/release/.staging/`. Set `MUSIC_METADATA_BUILD_CATEGORY=release` and run the command below. The default Tauri configuration uses ad-hoc signing for macOS ARM64. The DMG has no Developer ID signature and is not notarized. Gatekeeper may block installation. Keep macOS security controls enabled.
+3. **Basic release test.** Copy the app, DMG and matching `.desktop-build/artifact-aarch64-apple-darwin.json` as `provenance.json` to a staging directory. Run `node scripts/verify-artifact.js <directory>` before and after copying to `build/release/macos/arm64/<version>/`. Install from that DMG and test startup, both sidecars, metadata, artwork, lyrics, Auto Match, settings, cache, credentials, upgrade, recovery and data integrity using isolated test data. Reuse prior results for unaffected areas.
+4. **GitHub release.** Review the source diff and obtain owner approval for the exact public source before committing, pushing and tagging. Prepare release notes and the matching corresponding source, build instructions, vendor sources, patches, licenses, notices and candidate SBOM. Verify the hashes and attach the tested DMG and matching assets to a draft. Wait for owner approval of the final hashes before publication.
 
 ```sh
-npm run build -- --bundles app,dmg --config src-tauri/tauri.macos.release.conf.json -- --locked
+APPLE_SIGNING_IDENTITY=- npm run build -- --bundles app,dmg -- --locked
 ```
 
-Place verified release packages in `build/release/<os>/<arch>/<version>/` with their original names. Verify the app and both sidecars on the target architecture, run the packaged backend test, and launch with a separate test profile before replacing an existing package of the same version. [Build and cleanup rules](AGENTS.md)
+The [manual workflow](.github/workflows/native-release.yml) is optional. It requires the approved commit in both `TAGIFY_SOURCE_APPROVED_SHA` and `TAGIFY_WAVE1_BUILD_SHA`, a protected `tagify-wave-1` environment and a native `tagify-release` runner. It verifies the build locally with read-only repository access.
 
-For installation, open the DMG on macOS and drag the app to Applications. On Windows x64, run the NSIS `-setup.exe` installer.
+Before a release build, stage the reviewed project files. Prepare a directory containing the reviewed `vendor/` sources and a CycloneDX 1.6 inventory for the target. Include the normal Cargo graph, Node and V8 vendors, Node's Rust crates, Rust std, Python, native codecs, assets and system dependencies. Record the evidence and notice sections for each component. For the eight Apple SDK binding crates, use the pinned Cargo.lock entries and fetch the sources with Cargo.
 
-### GitHub Actions and release assets
+Use absolute paths. Create a fresh source snapshot outside the checkout and set the reviewed inventory and vendor manifest hashes before invoking the release build.
 
-Final Technical Closure preserves OD-01–21. Hardening phases 1–8 are complete and RP-01 is owner-verified. Technical preparation is closed with external blockers. Legal review is pending, runtime security awaits an upstream fix, and signing and notarization are blocked. Source Publication is NO-GO, RP-05 is ON_HOLD and Public Release is NOT_RELEASE_READY.
+```sh
+node scripts/release-evidence.js "$vendor_root" "$TAGIFY_RELEASE_SOURCE"
+export TAGIFY_RELEASE_SOURCE TAGIFY_RELEASE_INVENTORY
+export TAGIFY_RELEASE_INVENTORY_SHA256 TAGIFY_VENDOR_MANIFEST_SHA256
+```
 
-1. Follow Source First. Obtain clearance and separate Owner approval for the exact public source hash before pushing. For a candidate, satisfy the pre-candidate gates for the approved wave, including legal clearance, verified runtime remediation, signing, locked inputs, delta tests, upgrade baseline and live-test controls.
-2. The [native workflow](.github/workflows/native-release.yml) accepts manual dispatch only. It requires a protected `tagify-wave-1` environment with Owner review and the approved commit in both `TAGIFY_SOURCE_APPROVED_SHA` and `TAGIFY_WAVE1_BUILD_SHA`. Use an authorized, isolated macOS ARM64 runner labeled `tagify-release` with APFS, the locked tools and archives, and the approved signing identity. Keep inputs outside the checkout. The workflow verifies the native build locally and has read-only repository access.
-3. Complete the candidate checks on the exact installer, including signing, notarization, stapling, Gatekeeper, packaged tests, installation, upgrade, recovery and production smoke. Recheck provenance against the final DMG after any signing changes. Use the local release checklist in `archive/tagify-normalization/reports/RELEASE_READINESS_REPORT.md`.
-4. Prepare an isolated asset directory with the original installer, `provenance.json`, a candidate-specific `THIRD_PARTY_COMPONENTS.json`, the matching third-party notices and licenses, and the approved corresponding source archive including required vendor sources, patches and build instructions. Verify the source manifest and hashes against the candidate. The checkout SBOM documents an incomplete internal test inventory. GitHub's generated source downloads alone cannot establish correspondence.
-5. On the same runner, retain the locked Node executable, `CARGO_TARGET_DIR`, sidecars and build provenance. Set `TAGIFY_CORRESPONDING_SOURCE_SHA256` and `TAGIFY_SBOM_SHA256` to the reviewed hashes. The CycloneDX SBOM must match the version and carry the final DMG hash in `tagify:artifact-dmg-sha256`. Run the following command with absolute paths and a fresh output directory outside the checkout.
+The vendor manifest hash covers the lines containing `  vendor/` in the snapshot's SHA256SUMS, including their line endings. The build checks source files, locked inputs, component coverage and notices. It writes the corresponding source archive, linker map, compiled library evidence and installer SBOM under `CARGO_TARGET_DIR`. Keep the raw map and local build records private. The inventory includes possible static inputs and build tools. Thin LTO can inline or discard code, so the inventory records uncertainty about final symbol inclusion.
 
-   ```sh
-   node scripts/prepare-release-assets.js "$candidate" "$source_tar_gz" "$sbom" "$assets"
-   ```
+Retain the locked Node executable, staging directory, sidecars and provenance. Set `TAGIFY_CORRESPONDING_SOURCE_SHA256` and `TAGIFY_SBOM_SHA256` to the reviewed output hashes. Use the archive and SBOM from that build and a fresh asset directory outside the checkout.
 
-   The candidate is the workflow's `$CARGO_TARGET_DIR/verified` directory. The script verifies the build again, collects the assets locally and checks `SHA256SUMS`. After all six gates pass, obtain separate Owner approval for the final binary set by hash. Attach only that set to the approved GitHub Release. The workflow creates no tag, release or public upload.
+```sh
+node scripts/prepare-release-assets.js "$candidate" "$CARGO_TARGET_DIR/corresponding-source.tar.gz" "$CARGO_TARGET_DIR/THIRD_PARTY_COMPONENTS.json" "$assets"
+```
+
+### Node runtime
+
+The macOS ARM64 release uses a local build of Node 26.15.1 with the upstream [OpenSSL fix](https://github.com/openssl/openssl/commit/7b8b76968ed09e0d9b9e4a920f269c4b639953f9) for CVE-2026-120664. The source patch leaves the OpenSSL version string at 3.5.10. The release lock identifies the exact patched executable and archive. The unmodified Node distribution is unsuitable for release.
+
+To rebuild the runtime, start in a fresh directory with Python 3.12 and the macOS Command Line Tools. Set `TAGIFY_ROOT` to the absolute path of the extracted corresponding source. Verify its `SHA256SUMS` from that directory. Check `vendor/node-v26.15.1.tar.xz` and `scripts/openssl-CVE-2026-120664.patch` against `sourceSha256` and `patch.sha256` in the input lock.
+
+```sh
+tar -xf "$TAGIFY_ROOT/vendor/node-v26.15.1.tar.xz"
+cd node-v26.15.1
+git apply --directory=deps/openssl/openssl "$TAGIFY_ROOT/scripts/openssl-CVE-2026-120664.patch"
+export MACOSX_DEPLOYMENT_TARGET=13.5
+python3 ./configure --dest-cpu=arm64 --dest-os=mac
+make -j8
+mkdir -p node-v26.15.1-darwin-arm64/bin
+cp out/Release/node node-v26.15.1-darwin-arm64/bin/
+cp LICENSE node-v26.15.1-darwin-arm64/
+tar -cJf node-v26.15.1-darwin-arm64.tar.xz node-v26.15.1-darwin-arm64
+```
+
+Use the executable from the locked archive on `PATH` for npm, Tauri and SEA. A local rebuild can have different hashes. Review the resulting binary and update the lock before packaging. Install the Apple SDK locally and use `cargo fetch --locked --target aarch64-apple-darwin` to obtain the SDK bindings from their pinned upstream crates.
 
 ## Profiles
 
@@ -204,11 +232,15 @@ Keep source, `tests/`, manifests, lockfiles, app icons, and build scripts in Git
 
 ## License
 
-Tagify is distributed as freeware. Copyright © 2026 Hieu LNT. All rights reserved. See [LICENSE](LICENSE).
+Tagify code authored by Hieu LNT is licensed under GPL-3.0-or-later. See [COPYING.md](COPYING.md) and [LICENSE](LICENSE). Third-party components retain their own terms. See [notices](THIRD_PARTY_LICENSES/NOTICES.txt).
+
+This software is based in part on the work of the Independent JPEG Group.
 
 ## Third-party assets
 
 The renderer bundles Hugeicons Free Stroke Rounded 4.5.0 as inline SVGs for offline use. The MIT notice and attribution are in `src/renderer/components/icons.js`.
+
+The original `logo.png` was generated with ChatGPT for Tagify. It retains the original C2PA metadata. The app and installer icons are resized derivatives. The project owner permits use, modification and redistribution of these assets to the extent of the owner's rights.
 
 ## Safety model
 

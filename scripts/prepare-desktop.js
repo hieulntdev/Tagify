@@ -38,11 +38,14 @@ if (publisher !== author || shortDescription !== description || longDescription 
   throw new Error('Synchronize application metadata with package.json.');
 }
 
-const notice = fs.readFileSync(path.join(__dirname, '../LICENSE'), 'utf8').replaceAll('\r\n', '\n').trim();
-if (license !== 'SEE LICENSE IN LICENSE' || lock.packages[''].license !== license ||
+const grant = fs.readFileSync(path.join(__dirname, '../COPYING.md'), 'utf8').replaceAll('\r\n', '\n');
+if (license !== 'GPL-3.0-or-later' || licenseName !== license || lock.packages[''].license !== license ||
     bundleConfig.license !== licenseName || bundleConfig.copyright !== copyright ||
-    bundleConfig.resources?.['../LICENSE'] !== 'LICENSE' || !cargo.includes('license-file = "../LICENSE"') ||
-    notice !== `License: ${licenseName}\n${copyright}`) {
+    bundleConfig.resources?.['../LICENSE'] !== 'LICENSE' || bundleConfig.resources?.['../COPYING.md'] !== 'COPYING.md' ||
+    !cargo.includes('license = "GPL-3.0-or-later"') ||
+    digest(path.join(__dirname, '../LICENSE')) !== 'fb981668c18a279e285fc4d83fba1e836cc84dd4daa73c9697d3cfd2d8aca6e0' ||
+    !grant.includes(copyright) || !grant.includes('or (at your option) any later version') ||
+    !grant.includes('WITHOUT ANY') || !grant.includes('WARRANTY')) {
   throw new Error('Synchronize license and copyright metadata with LICENSE.');
 }
 
@@ -126,7 +129,7 @@ if (nodeUpstream) {
 }
 const nodeInfo = execFileSync(node, ['-p', '[process.arch, process.version, process.config.variables.node_shared].join(" ")'], { encoding: 'utf8' }).trim();
 if (nodeInfo !== `${process.arch} ${process.version} false`) {
-  throw new Error('Set MUSIC_METADATA_SEA_NODE to the official, standalone Node.js binary matching the build version and architecture.');
+    throw new Error('Set MUSIC_METADATA_SEA_NODE to the standalone Node.js binary matching the build version and architecture.');
 }
 if (process.platform === 'darwin') {
   const nodeArchitecture = process.arch === 'arm64' ? 'aarch64' : 'x86_64';
@@ -203,7 +206,11 @@ try {
     '--distpath', binaryDir, '--workpath', pythonStage, '--specpath', pythonStage,
     '--name', workerName
   ];
-  if (process.platform === 'darwin' && codesign) pythonOptions.push('--codesign-identity', codesign);
+  // PyInstaller enables Hardened Runtime for an explicit identity, including "-".
+  // Its default signs ad-hoc without requiring a Team ID for the embedded Python library.
+  if (process.platform === 'darwin' && codesign && codesign !== '-') {
+    pythonOptions.push('--codesign-identity', codesign);
+  }
   execFileSync(buildPython, [...pythonOptions, 'backend/worker.py'], {
     cwd: root, stdio: 'inherit', env: { ...process.env, PYINSTALLER_CONFIG_DIR: path.join(pythonStage, 'cache') }
   });
@@ -219,10 +226,12 @@ try {
   const inputs = ['requirements.txt', 'requirements-build.txt', 'package-lock.json', 'src-tauri/Cargo.lock',
     'scripts/build-inputs.lock.json'];
   const provenance = {
+    ...(process.env.MUSIC_METADATA_BUILD_CATEGORY === 'release' &&
+      { releaseInputs: require('./release-evidence').releaseInputs(process.env) }),
     category: process.env.MUSIC_METADATA_BUILD_CATEGORY || 'default',
     run: process.env.MUSIC_METADATA_BUILD_RUN,
     policy, version, target, rust, node: { version: process.version, arch: process.arch, sha256: digest(node),
-      upstream: nodeUpstream ? { method: 'upstream archive member SHA-256', ...nodeLock } : null },
+      upstream: nodeUpstream ? { method: 'locked archive member SHA-256', ...nodeLock } : null },
     buildNode: { version: process.version, arch: process.arch, sha256: digest(process.execPath) },
     esbuild: { version: require('esbuild').version },
     python: { version: pythonVersion, arch: architecture, executableSha256: digest(interpreter),
@@ -244,6 +253,7 @@ fs.cpSync(path.join(root, 'src', 'renderer'), dist, {
   filter: (source) => path.basename(source) !== '.DS_Store'
 });
 fs.copyFileSync(path.join(root, 'THIRD_PARTY_LICENSES', 'NOTICES.txt'), path.join(dist, 'third-party-licenses.txt'));
+fs.copyFileSync(path.join(root, 'LICENSE'), path.join(dist, 'license.txt'));
 buildSync({
   entryPoints: [path.join(root, 'src/tauri/bridge.js')],
   outfile: path.join(dist, 'tauri-bridge.js'),

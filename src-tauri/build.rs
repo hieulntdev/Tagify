@@ -1,4 +1,10 @@
 fn main() {
+    println!("cargo:rerun-if-env-changed=TAGIFY_LINK_MAP");
+    if let Some(map) = std::env::var_os("TAGIFY_LINK_MAP") {
+        let path = std::path::PathBuf::from(map);
+        assert!(path.is_absolute(), "Expected an absolute linker map path");
+        println!("cargo:rustc-link-arg-bin=tagify=-Wl,-map,{}", path.display());
+    }
     for key in ["MUSIC_METADATA_BUILD_CATEGORY", "MUSIC_METADATA_VERIFY_BUILD_INPUTS",
                 "MUSIC_METADATA_CPYTHON_ARCHIVE", "TAURI_CONFIG"] {
         println!("cargo:rerun-if-env-changed={key}");

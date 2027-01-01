@@ -92,8 +92,12 @@ async function main() {
       document.querySelector('[data-settings-tab="application"]').click();
       byId('aboutButton').click();
       const about = byId('aboutName').textContent === document.title + ' ' + byId('appVersion').textContent
-        && byId('aboutLicense').textContent === 'License: Freeware'
-        && byId('aboutCopyright').textContent === 'Copyright © 2026 Hieu LNT. All rights reserved.';
+        && byId('aboutLicense').textContent === 'License: GPL-3.0-or-later'
+        && byId('aboutCopyright').textContent === 'Copyright © 2026 Hieu LNT';
+      byId('appLicense').click();
+      await waitFor(() => byId('infoContent').textContent.includes('GNU GENERAL PUBLIC LICENSE'));
+      const license = byId('infoContent').textContent.includes('Version 3, 29 June 2007');
+      byId('infoDialog').close();
       byId('whatsNew').click();
       const history = byId('infoContent').textContent.includes(byId('appVersion').textContent)
         && !byId('infoContent').textContent.includes('Unreleased');
@@ -119,7 +123,7 @@ async function main() {
       byId('confirmDialog').close('confirm');
       await waitFor(() => byId('themeSetting').value === 'dark');
       byId('settingsDialog').close();
-      return { about, history, diagnostics, help, system, cancel };
+      return { about, license, history, diagnostics, help, system, cancel };
     })()`);
     assert.ok(Object.values(standard).every(Boolean), JSON.stringify(standard));
     console.log('Application dialogs verified.');

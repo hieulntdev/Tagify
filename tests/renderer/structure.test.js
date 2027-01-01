@@ -281,27 +281,34 @@ test('Diagnostics clipboard payload excludes the user profile path displayed in 
 test('About loads bundled license notices as text with an offline failure state', async () => {
   const html = fs.readFileSync(path.join(root, 'src/renderer/index.html'), 'utf8');
   const app = fs.readFileSync(path.join(root, 'src/renderer/components/app.js'), 'utf8');
-  const start = app.indexOf('async function showThirdPartyLicenses(');
+  const start = app.indexOf('function showThirdPartyLicenses(');
   const end = app.indexOf('function populateSettings(', start);
   const noticeText = 'Copyright © Example\n  Permission ** <license>\n';
   assert.match(html, /id="aboutDialog"[\s\S]*?id="thirdPartyLicenses">Third-party Licenses<\/button>/u);
   assert.match(app, /\$\('#thirdPartyLicenses'\)\.addEventListener\('click', showThirdPartyLicenses\)/u);
-  for (const available of [true, false]) {
-    let displayed;
-    await vm.runInNewContext(app.slice(start, end) + 'showThirdPartyLicenses()', {
-      showInfo(title, text) {
-        assert.equal(title, 'Third-party Licenses');
-        assert.equal(text, '');
-      },
-      document: { createElement: name => ({ name, setAttribute() {} }) },
-      $: () => ({ append(node) { displayed = node; } }),
-      async fetch(url) {
-        assert.equal(url, './third-party-licenses.txt');
-        return { ok: available, async text() { return noticeText; } };
-      }
-    });
-    assert.equal(displayed.name, 'pre');
-    assert.equal(displayed.tabIndex, 0);
-    assert.equal(displayed.textContent, available ? noticeText : 'The bundled third-party license notices could not be opened.');
+  assert.match(html, /id="appLicense">View GPL<\/button>/u);
+  assert.match(app, /\$\('#appLicense'\)\.addEventListener\('click', \(\) => showLicense\('GNU General Public License', '\.\/license\.txt'\)\)/u);
+  for (const [title, resource, action] of [
+    ['Third-party Licenses', './third-party-licenses.txt', 'showThirdPartyLicenses()'],
+    ['GNU General Public License', './license.txt', 'showLicense("GNU General Public License", "./license.txt")']
+  ]) {
+    for (const available of [true, false]) {
+      let displayed;
+      await vm.runInNewContext(app.slice(start, end) + action, {
+        showInfo(actualTitle, text) {
+          assert.equal(actualTitle, title);
+          assert.equal(text, '');
+        },
+        document: { createElement: name => ({ name, setAttribute() {} }) },
+        $: () => ({ append(node) { displayed = node; } }),
+        async fetch(url) {
+          assert.equal(url, resource);
+          return { ok: available, async text() { return noticeText; } };
+        }
+      });
+      assert.equal(displayed.name, 'pre');
+      assert.equal(displayed.tabIndex, 0);
+      assert.equal(displayed.textContent, available ? noticeText : 'The bundled license text could not be opened.');
+    }
   }
 });

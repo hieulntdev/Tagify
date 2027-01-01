@@ -2,9 +2,23 @@
 
 ## [Unreleased]
 
-- Report each credential update separately, reject granting macOS profile ACLs and require locked inputs for security and release builds.
-- Bound audio reads to the current import selection and hardened private profile files, diagnostics, provider responses, and Python build inputs.
-- Store Discogs and AcoustID credentials in the system credential store and migrate them from legacy Settings after verification.
+## [1.5.0]
+
+### Added
+
+- Store Discogs and AcoustID credentials in the system credential store. Tagify verifies each migration before removing the old value from Settings.
+- View the GPL-3.0-or-later license offline in About.
+
+### Changed
+
+- Report each credential update separately and limit audio reads to the current import selection.
+- Protect private profile files and diagnostics. Reject macOS profile ACLs that grant access to other users.
+- Limit provider responses and verify locked inputs for security and release builds.
+
+### Fixed
+
+- Apply the OpenSSL fix for CVE-2026-120664 to the macOS ARM64 Node runtime.
+- Use PyInstaller's default ad-hoc signing so the worker can load its embedded Python library.
 
 ## [1.4.0] - 2026-12-28
 

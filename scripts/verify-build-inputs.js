@@ -4,6 +4,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { createHash } = require('node:crypto');
 const { execFileSync } = require('node:child_process');
+const { isDeepStrictEqual } = require('node:util');
 
 const digest = (file) => createHash('sha256').update(fs.readFileSync(file)).digest('hex');
 
@@ -51,6 +52,18 @@ function buildPolicy(env, packaging) {
 const manifests = ['package.json', 'package-lock.json', 'src-tauri/Cargo.toml', 'src-tauri/Cargo.lock',
   'src-tauri/tauri.conf.json', 'src-tauri/tauri.macos.release.conf.json', 'requirements.txt', 'requirements-build.txt'];
 
+function verifyReleaseRuntime(openssl, node, root) {
+  if (openssl === '3.5.10' && node?.version === 'v26.15.1' && node.patch?.commit ===
+      '7b8b76968ed09e0d9b9e4a920f269c4b639953f9') {
+    verifyDigest(path.join(root, 'scripts/openssl-CVE-2026-120664.patch'), node.patch.sha256, 'OpenSSL backport');
+    return;
+  }
+  const match = /^3\.5\.(\d+)$/u.exec(openssl);
+  if (!match || Number(match[1]) < 11) {
+    throw new Error('Release requires a reviewed Node runtime with the CVE-2026-120664 fix.');
+  }
+}
+
 function verifyInputs(root, lock, target, node) {
   if (!lock?.node || !lock.python || !lock.rust?.evidence || !lock.wheels || !lock.manifests) {
     throw new Error('Missing locked build evidence.');
@@ -59,6 +72,7 @@ function verifyInputs(root, lock, target, node) {
   verifyRuntime(lock.node, process.version, process.arch, 'Node');
   verifyDigest(process.execPath, lock.node.executableSha256, 'build Node executable');
   verifyDigest(node, lock.node.executableSha256, 'Node SEA executable');
+  if (process.env.MUSIC_METADATA_BUILD_CATEGORY === 'release') verifyReleaseRuntime(process.versions.openssl, lock.node, root);
   const archive = process.env.MUSIC_METADATA_NODE_ARCHIVE;
   if (!archive) throw new Error('Set MUSIC_METADATA_NODE_ARCHIVE to the locked Node distribution archive.');
   verifyDigest(archive, lock.node.archiveSha256, 'Node distribution archive');
@@ -84,12 +98,14 @@ function verifyReport(root, target, report) {
     const actual = report[runtime];
     const expected = lock[runtime];
     verifyRuntime(expected, actual.version, actual.arch, runtime);
-    if (!actual.upstream || Object.entries(expected).some(([name, value]) => actual.upstream[name] !== value)) {
+    if (!actual.upstream || Object.entries(expected).some(([name, value]) =>
+      !isDeepStrictEqual(actual.upstream[name], value))) {
       throw new Error('Inconsistent upstream evidence for ' + runtime);
     }
   }
   verifyRuntime(lock.node, report.buildNode.version, report.buildNode.arch, 'build Node');
   verifyDigest(process.execPath, lock.node.executableSha256, 'build Node executable');
+  if (report.category === 'release') verifyReleaseRuntime(process.versions.openssl, lock.node, root);
   if (report.buildNode.sha256 !== lock.node.executableSha256 || report.node.sha256 !== lock.node.executableSha256 ||
       report.python.executableSha256 !== lock.python.executableSha256 ||
       report.python.librarySha256 !== lock.python.librarySha256 ||
@@ -152,4 +168,4 @@ if (require.main === module) {
 }
 
 module.exports = { digest, verifyDigest, verifyRuntime, portablePython, buildPolicy, verifyInputs, verifyReport,
-  verifyExecutable, verifiedBuild };
+  verifyExecutable, verifiedBuild, verifyReleaseRuntime };

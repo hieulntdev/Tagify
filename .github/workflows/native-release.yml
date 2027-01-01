@@ -17,6 +17,7 @@ jobs:
     runs-on: [self-hosted, macOS, ARM64, tagify-release]
     env:
       MUSIC_METADATA_BUILD_CATEGORY: release
+      APPLE_SIGNING_IDENTITY: "-"
       CARGO_TARGET_DIR: ${{ github.workspace }}/build/release/.staging/${{ github.run_id }}-${{ github.run_attempt }}/macos/arm64
     steps:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
@@ -28,10 +29,9 @@ jobs:
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
           test "$(uname -m)" = arm64
-          diskutil info -plist "$PWD" | plutil -extract FilesystemType raw -o - - | grep -qx apfs
+          device=$(df -P "$PWD" | awk 'NR == 2 {print $1}')
+          diskutil info -plist "$device" | plutil -extract FilesystemType raw -o - - | grep -qx apfs
           test ! -e "$CARGO_TARGET_DIR"
-          : "${APPLE_SIGNING_IDENTITY:?Missing signing identity}"
-          test "$APPLE_SIGNING_IDENTITY" != -
           [[ "$MUSIC_METADATA_NODE_ARCHIVE" = /* && "$MUSIC_METADATA_CPYTHON_ARCHIVE" = /* ]]
           node <<'JS'
           const { verifyInputs, verifyDigest } = require('./scripts/verify-build-inputs');
@@ -40,12 +40,12 @@ jobs:
           verifyInputs(process.cwd(), lock, target, process.execPath);
           verifyDigest(process.env.MUSIC_METADATA_CPYTHON_ARCHIVE, lock.python.archiveSha256, 'CPython');
           JS
-      - name: Build and verify the signed app and DMG
+      - name: Build and verify the ad-hoc signed app and DMG
         shell: bash
         run: |
           set -euo pipefail
           npm ci
-          npm run build -- --bundles app,dmg --config src-tauri/tauri.macos.release.conf.json -- --locked
+          npm run build -- --bundles app,dmg -- --locked
           version=$(node -p 'require("./package.json").version')
           bundle="$CARGO_TARGET_DIR/release/bundle"
           candidate="$CARGO_TARGET_DIR/verified"

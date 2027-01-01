@@ -41,15 +41,20 @@ function build() {
   const cargo = separator < 0 ? [] : args.slice(separator);
   env.MUSIC_METADATA_BUILD_RUN = randomUUID();
   env.TAURI_ENV_DEBUG = String(debug);
+  const release = env.MUSIC_METADATA_BUILD_CATEGORY === 'release';
+  const evidence = release && require('./release-evidence');
+  if (release) evidence.preflight(root, target, env);
   run('build', '--no-bundle', ...options, ...cargo);
   const build = verifiedBuild(root, target, env);
   env.MUSIC_METADATA_BUILD_EXECUTABLE = verifyExecutable(build.executable, build.reportHash);
+  if (release) evidence.collect(build, env);
   run('bundle', '--no-binary-patching', ...options);
   verifyExecutable(build.executable, build.reportHash, env.MUSIC_METADATA_BUILD_EXECUTABLE);
   const output = path.join(root, '.desktop-build', `artifact-${target}.json`);
   const includeDmg = !options.some(arg => ['--bundles', '-b'].includes(arg) || arg.startsWith('--bundles='))
     || options.some(arg => arg.split(/[=,]/u).includes('dmg'));
   const artifact = recordArtifact(root, build, env.MUSIC_METADATA_BUILD_EXECUTABLE, includeDmg);
+  if (release) evidence.finish(artifact, env);
   fs.writeFileSync(output, JSON.stringify(artifact, null, 2) + '\n');
   console.log('Verified package provenance:', output);
 }

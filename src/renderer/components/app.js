@@ -2050,6 +2050,7 @@ function bindEvents() {
     if (copied) toast('Diagnostics copied.', 'success');
   });
   $('#whatsNew').addEventListener('click', showChangelog);
+  $('#appLicense').addEventListener('click', () => showLicense('GNU General Public License', './license.txt'));
   $('#thirdPartyLicenses').addEventListener('click', showThirdPartyLicenses);
   $('#helpButton').addEventListener('click', () => showInfo('Help', window.musicApp.documentation.help));
   $('#aboutButton').addEventListener('click', () => $('#aboutDialog').showModal());
@@ -2274,8 +2275,12 @@ function showChangelog() {
   showInfo('What’s New', text);
 }
 
-async function showThirdPartyLicenses() {
-  showInfo('Third-party Licenses', '');
+function showThirdPartyLicenses() {
+  return showLicense('Third-party Licenses', './third-party-licenses.txt');
+}
+
+async function showLicense(title, resource) {
+  showInfo(title, '');
   const notice = document.createElement('pre');
   notice.className = 'license-notice';
   notice.setAttribute('role', 'region');
@@ -2284,11 +2289,11 @@ async function showThirdPartyLicenses() {
   notice.textContent = 'Loading license notices…';
   $('#infoContent').append(notice);
   try {
-    const response = await fetch('./third-party-licenses.txt');
+    const response = await fetch(resource);
     if (!response.ok) throw new Error('License resource unavailable');
     notice.textContent = await response.text();
   } catch {
-    notice.textContent = 'The bundled third-party license notices could not be opened.';
+    notice.textContent = 'The bundled license text could not be opened.';
   }
 }
 

@@ -35,7 +35,7 @@ from metadata.output import OutputPaths, name_key, probe_links
 from metadata.profile import secure_database, secure_database_side_files
 from metadata.provider_http import acoustid_response
 
-WORKER_VERSION = "1.4.0"
+WORKER_VERSION = "1.5.0"
 DB_PATH = os.environ.get("MUSIC_METADATA_DB")
 db: Optional[sqlite3.Connection] = None
 pending_audits: dict[str, tuple[str, list[str]]] = {}

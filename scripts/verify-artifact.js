@@ -61,6 +61,16 @@ function verifyApp(app, artifact) {
   const read = key => run('plutil', '-extract', key, 'raw', '-o', '-', plist);
   if (read('CFBundleIdentifier') !== 'com.tagify.tauri' || read('CFBundleVersion') !== artifact.inputs.version ||
       read('CFBundleShortVersionString') !== artifact.inputs.version) throw new Error('Invalid package identity.');
+  for (const name of ['LICENSE', 'COPYING.md', 'THIRD_PARTY_LICENSES/NOTICES.txt']) {
+    verifyDigest(path.join(app, 'Contents', 'Resources', name), digest(path.join(__dirname, '..', name)), name);
+  }
+  const licenses = 'THIRD_PARTY_LICENSES/Rust';
+  for (const name of fs.readdirSync(path.join(__dirname, '..', licenses), {recursive: true})) {
+    const source = path.join(__dirname, '..', licenses, name);
+    if (fs.statSync(source).isFile()) {
+      verifyDigest(path.join(app, 'Contents', 'Resources', licenses, name), digest(source), name);
+    }
+  }
   for (const name of binaries) {
     const file = path.join(app, 'Contents', 'MacOS', name);
     if (run('lipo', '-archs', file) !== 'arm64') throw new Error('Invalid architecture for ' + name);

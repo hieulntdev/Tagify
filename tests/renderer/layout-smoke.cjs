@@ -550,7 +550,10 @@ async function runLayoutSmokeTest({ evaluate, resize, capture }) {
     const cancelKeepsDrafts = state.drafts.size > 0;
     document.getElementById('clearButton').click();
     clearDialog.querySelector('[value="clear"]').click();
-    await new Promise((resolve) => setTimeout(resolve, 0));
+    // Clearing the library waits for a native IPC response before resetting the view.
+    for (let attempt = 0; state.records.length && attempt < 200; attempt++) {
+      await new Promise(resolve => setTimeout(resolve, 10));
+    }
     const clear = {
       filesPrompt,
       folderPrompt,
