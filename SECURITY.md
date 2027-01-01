@@ -6,7 +6,9 @@ The public desktop release is [v1.5.0 Community Preview](https://github.com/hieu
 
 ## Private reporting
 
-Private vulnerability reporting is currently disabled on GitHub. Open a [GitHub issue](https://github.com/hieulntdev/Tagify/issues/new) asking the maintainer for a private contact method. Keep the public request limited to arranging contact. If [private reporting](https://github.com/hieulntdev/Tagify/security/advisories/new) becomes available, use that form.
+Use [Report a vulnerability](https://github.com/hieulntdev/Tagify/security/advisories/new) to send a private report on GitHub. Sign in and select **Report a vulnerability** on the [Security page](https://github.com/hieulntdev/Tagify/security) if you need to find the form.
+
+If you cannot access the form, open a [GitHub issue](https://github.com/hieulntdev/Tagify/issues/new) asking the maintainer for a private contact method. Keep the public request limited to arranging contact.
 
 Share the affected version, OS, architecture, impact and reproduction steps privately. Use synthetic data. Remove credentials, personal paths, audio files and profile data. Coordinate disclosure with the maintainer before publishing details.
 
